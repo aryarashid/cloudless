@@ -16,14 +16,35 @@ public final class ChatStore {
     public let cacheDirectory: URL
     /// Pictures made on this device, one PNG per reply.
     public let picturesDirectory: URL
+    var downloadsDirectory: URL { baseDirectory.appendingPathComponent("Downloads", isDirectory: true) }
+
+    func partialFile(_ model: MobileModelDefinition) -> URL {
+        downloadsDirectory.appendingPathComponent("\(model.id)-\(model.hfRevision)-\(model.sha256).download")
+    }
+
+    func partialBytes(_ model: MobileModelDefinition) -> Int64 { fileSize(partialFile(model)) }
+
+    func removeObsoleteDownloads(for models: [MobileModelDefinition]) {
+        let supported = Set(models.map { partialFile($0).lastPathComponent })
+        let files = (try? FileManager.default.contentsOfDirectory(at: downloadsDirectory, includingPropertiesForKeys: nil)) ?? []
+        for file in files where file.pathExtension == "download" && !supported.contains(file.lastPathComponent) {
+            try? FileManager.default.removeItem(at: file)
+        }
+    }
+
     private let conversationsFile: URL
     private let settingsFile: URL
 
     public struct PersistedSettings: Codable, Equatable, Sendable {
         public var appearance: AppearancePreference = .system
         public var storageLimitGB: Int? = 8
-        /// Look things up on the web when a question needs current facts. On by default, as on desktop.
-        public var webSearchEnabled: Bool = true
+        /// Automatic searches require an explicit choice in this version.
+        public var webSearchEnabled: Bool = false
+
+        enum CodingKeys: String, CodingKey {
+            case appearance, storageLimitGB
+            case webSearchEnabled = "automaticWebSearch"
+        }
 
         public init() {}
 
@@ -33,7 +54,7 @@ public final class ChatStore {
             appearance = try container.decodeIfPresent(AppearancePreference.self, forKey: .appearance) ?? .system
             // Unlimited is saved as no key, so a missing limit stays unlimited, as it always has.
             storageLimitGB = try container.decodeIfPresent(Int.self, forKey: .storageLimitGB)
-            webSearchEnabled = try container.decodeIfPresent(Bool.self, forKey: .webSearchEnabled) ?? true
+            webSearchEnabled = try container.decodeIfPresent(Bool.self, forKey: .webSearchEnabled) ?? false
         }
     }
 
@@ -74,6 +95,7 @@ public final class ChatStore {
         let fm = FileManager.default
         try? fm.createDirectory(at: baseDirectory, withIntermediateDirectories: true)
         try? fm.createDirectory(at: modelsDirectory, withIntermediateDirectories: true)
+        try? fm.createDirectory(at: downloadsDirectory, withIntermediateDirectories: true)
         try? fm.createDirectory(at: cacheDirectory, withIntermediateDirectories: true)
         try? fm.createDirectory(at: picturesDirectory, withIntermediateDirectories: true)
         // Exclude local chats and multi-GB redownloadable weights from iCloud Backup
@@ -108,13 +130,90 @@ public final class ChatStore {
         try? FileManager.default.moveItem(at: file, to: backup)
     }
 
-    public func saveConversations(_ conversations: [Conversation]) {
+    public func saveConversations(_ conversations: [Conversation]) throws {
         ensureDirectories()
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
-        guard let data = try? encoder.encode(conversations) else { return }
-        try? data.write(to: conversationsFile, options: .atomic)
+        let data = try encoder.encode(conversations)
+        try data.write(to: conversationsFile, options: .atomic)
         excludeFromBackup(conversationsFile)
+    }
+
+    /// Portable phone archive. Dates use Unix milliseconds and picture bytes are embedded by name.
+    private struct Archive: Codable {
+        let format: String
+        let version: Int
+        let conversations: [Conversation]
+        let pictures: [String: Data]
+    }
+    public static let maximumArchiveBytes = 64 * 1024 * 1024
+
+    public func exportArchive(_ conversations: [Conversation], pendingPictures: [String: Data] = [:]) throws -> Data {
+        var pictures: [String: Data] = [:]
+        var bytes = 0
+        for name in Set(conversations.flatMap { $0.messages.compactMap(\.pictureFile) }) {
+            guard let url = pictureURL(named: name) else { throw CocoaError(.fileReadCorruptFile) }
+            let size: Int
+            if let data = pendingPictures[name] { size = data.count }
+            else { size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0 }
+            bytes += size
+            guard bytes <= Self.maximumArchiveBytes * 3 / 4 else { throw ArchiveError.tooLarge }
+            pictures[name] = try pendingPictures[name] ?? Data(contentsOf: url)
+        }
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .millisecondsSince1970
+        let data = try encoder.encode(Archive(format: "cloudless-chats", version: 1, conversations: conversations, pictures: pictures))
+        guard data.count <= Self.maximumArchiveBytes else { throw ArchiveError.tooLarge }
+        return data
+    }
+
+    /// Restore missing conversations only. Import creates new picture files and never overwrites existing files.
+    public func restoreArchive(_ data: Data, into current: [Conversation]) throws -> [Conversation] {
+        guard data.count <= Self.maximumArchiveBytes else { throw ArchiveError.tooLarge }
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .millisecondsSince1970
+        let archive = try decoder.decode(Archive.self, from: data)
+        guard archive.format == "cloudless-chats", archive.version == 1 else { throw ArchiveError.badFormat }
+        var known = Set(current.map(\.id))
+        var added: [Conversation] = []
+        var newFiles: [String: URL] = [:]
+        do {
+            for var chat in archive.conversations where known.insert(chat.id).inserted {
+                for i in chat.messages.indices {
+                    chat.messages[i].sources = chat.messages[i].sources?.filter {
+                        ["https", "http"].contains(URL(string: $0.url)?.scheme?.lowercased() ?? "")
+                    }
+                    if let name = chat.messages[i].pictureFile {
+                        if let existing = newFiles[name] {
+                            chat.messages[i].pictureFile = existing.lastPathComponent
+                            continue
+                        }
+                        guard pictureURL(named: name) != nil, let bytes = archive.pictures[name], !bytes.isEmpty else {
+                            throw ArchiveError.badFormat
+                        }
+                        let saved = try savePicture(bytes, for: UUID(), fileExtension: (name as NSString).pathExtension)
+                        newFiles[name] = picturesDirectory.appendingPathComponent(saved)
+                        chat.messages[i].pictureFile = saved
+                    }
+                }
+                added.append(chat)
+            }
+            if !added.isEmpty { try saveConversations(added + current) }
+        } catch {
+            for file in newFiles.values { try? FileManager.default.removeItem(at: file) }
+            throw error
+        }
+        return added
+    }
+
+    public enum ArchiveError: LocalizedError {
+        case tooLarge, badFormat
+        public var errorDescription: String? {
+            switch self {
+            case .tooLarge: return "This archive exceeds 64 MB. Export individual chats to smaller files."
+            case .badFormat: return "This file is not a supported Cloudless chat archive."
+            }
+        }
     }
 
     public func loadSettings() -> PersistedSettings {
@@ -178,7 +277,7 @@ public final class ChatStore {
 
     public func storageUsage(limitGB: Int?) -> StorageUsageSnapshot {
         let models = directorySize(modelsDirectory)
-        let cache = directorySize(cacheDirectory)
+        let cache = directorySize(cacheDirectory) + directorySize(downloadsDirectory)
         let history = fileSize(conversationsFile) + fileSize(settingsFile) + directorySize(picturesDirectory)
         let free = DeviceHardwareInfo.current().freeDiskBytes
         let limit = limitGB.map { Int64($0) * 1_073_741_824 }
@@ -218,12 +317,21 @@ public final class ChatStore {
 
     /// Saves a picture for a reply and returns its file name.
     public func savePicture(_ data: Data, for messageID: UUID, fileExtension: String = "png") throws -> String {
-        ensureDirectories()
+        let name = pictureName(for: messageID, fileExtension: fileExtension)
+        try persistPicture(data, named: name)
+        return name
+    }
+
+    func pictureName(for messageID: UUID, fileExtension: String) -> String {
         // Image Playground hands back HEIC or PNG; keep its own type. Only plain letters are kept.
         let ext = fileExtension.lowercased().filter { $0.isLetter || $0.isNumber }
-        let name = "\(messageID.uuidString).\(ext.isEmpty || ext.count > 5 ? "png" : ext)"
-        try data.write(to: picturesDirectory.appendingPathComponent(name), options: .atomic)
-        return name
+        return "\(messageID.uuidString).\(ext.isEmpty || ext.count > 5 ? "png" : ext)"
+    }
+
+    func persistPicture(_ data: Data, named name: String) throws {
+        ensureDirectories()
+        guard let url = pictureURL(named: name) else { throw ArchiveError.badFormat }
+        try data.write(to: url, options: .atomic)
     }
 
     /// Removes the pictures these messages made.

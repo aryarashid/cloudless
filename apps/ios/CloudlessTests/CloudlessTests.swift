@@ -13,11 +13,11 @@ final class CloudlessTests: XCTestCase {
     }
 
     @MainActor
-    func testReplyLeftEmptyByAnInterruptedRunIsDroppedOnLoad() {
+    func testReplyLeftEmptyByAnInterruptedRunIsDroppedOnLoad() throws {
         let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("cloudless-placeholder-test-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: tmp) }
         let store = ChatStore(baseDirectory: tmp)
-        store.saveConversations([
+        try store.saveConversations([
             Conversation(title: "Trip", messages: [ChatMessage(role: .user, content: "Plan a trip"), ChatMessage(role: .assistant, content: "")]),
             Conversation(title: "Thinking", messages: [ChatMessage(role: .user, content: "Why?"), ChatMessage(role: .assistant, content: "", reasoning: "Working")]),
         ])
@@ -62,7 +62,7 @@ final class CloudlessTests: XCTestCase {
     }
 
     @MainActor
-    func testTryAgainOnAnUnansweredQuestionAsksItOnceAndOpensSettingsWithNoModel() {
+    func testTryAgainOnAnUnansweredQuestionAsksItOnceAndOpensSettingsWithNoModel() throws {
         let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("cloudless-tryagain-test-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: tmp) }
         let store = ChatStore(baseDirectory: tmp)
@@ -71,7 +71,7 @@ final class CloudlessTests: XCTestCase {
             title: "Trip",
             messages: [ChatMessage(role: .user, content: "Plan a trip"), ChatMessage(role: .assistant, content: "")]
         )
-        store.saveConversations([conv])
+        try store.saveConversations([conv])
 
         let vm = CloudlessViewModel(store: store)
         XCTAssertTrue(offersTryAgain(messages: vm.activeConversation?.messages ?? [], isGenerating: vm.isGenerating))
@@ -269,7 +269,7 @@ final class CloudlessTests: XCTestCase {
         XCTAssertTrue(PromptRouter.classify("What is graph2vec?").wantsChart)
     }
 
-    func testPromptRouterKeepsErrorNamesAndWordsBuiltOnAHint() {
+    func testPromptRouterKeepsErrorNamesAndWordsBuiltOnAHint() throws {
         // "TypeError" and "debugger" hold a hint inside a longer word, and still mean code.
         for deep in [
             "Why do I get a TypeError here?", "What does SyntaxError: invalid syntax mean?",
@@ -298,7 +298,7 @@ final class CloudlessTests: XCTestCase {
         let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("cloudless-router-test-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: tmp) }
         let store = ChatStore(baseDirectory: tmp)
-        store.saveConversations([Conversation(messages: prompts.map { ChatMessage(role: .user, content: $0) })])
+        XCTAssertNoThrow(try store.saveConversations([Conversation(messages: prompts.map { ChatMessage(role: .user, content: $0) })]))
         let saved = store.loadConversations().first?.messages.map(\.content) ?? []
         XCTAssertEqual(saved.map { Array($0.utf16) }, prompts.map { Array($0.utf16) }, "The saved chat holds other text", file: file, line: line)
         for (index, prompt) in prompts.enumerated() {
@@ -601,7 +601,7 @@ final class CloudlessTests: XCTestCase {
             title: "Solar planning",
             messages: [ChatMessage(role: .user, content: "Compare lithium iron phosphate batteries")]
         )
-        store.saveConversations([conv])
+        try store.saveConversations([conv])
         let loaded = store.loadConversations()
         XCTAssertEqual(loaded.count, 1)
         XCTAssertEqual(store.search(conversations: loaded, query: "phosphate").count, 1)
@@ -624,13 +624,13 @@ final class CloudlessTests: XCTestCase {
     }
 
     @MainActor
-    func testViewModelPreservesDraftsPerConversation() {
+    func testViewModelPreservesDraftsPerConversation() throws {
         let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("cloudless-draft-test-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: tmp) }
         let store = ChatStore(baseDirectory: tmp)
         let convA = Conversation(title: "Alpha")
         let convB = Conversation(title: "Beta")
-        store.saveConversations([convA, convB])
+        try store.saveConversations([convA, convB])
 
         let vm = CloudlessViewModel(store: store)
         vm.selectConversation(convA.id)
@@ -655,7 +655,7 @@ final class CloudlessTests: XCTestCase {
     }
 
     @MainActor
-    func testRegenerateAndStarterPromptsKeepTextTypedInTheComposer() {
+    func testRegenerateAndStarterPromptsKeepTextTypedInTheComposer() throws {
         let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("cloudless-regenerate-test-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: tmp) }
         let store = ChatStore(baseDirectory: tmp)
@@ -663,7 +663,7 @@ final class CloudlessTests: XCTestCase {
             title: "Trip",
             messages: [ChatMessage(role: .user, content: "Plan a trip"), ChatMessage(role: .assistant, content: "Start in Lisbon.")]
         )
-        store.saveConversations([conv])
+        try store.saveConversations([conv])
 
         let vm = CloudlessViewModel(store: store)
         vm.installedModelIDs = ["qwen3.5-2b"]
@@ -697,7 +697,7 @@ final class CloudlessTests: XCTestCase {
 
         let store = ChatStore(baseDirectory: tmp)
         XCTAssertTrue(store.loadConversations().isEmpty)
-        store.saveConversations([Conversation(title: "New")])
+        try store.saveConversations([Conversation(title: "New")])
 
         let backups = try FileManager.default.contentsOfDirectory(atPath: tmp.path)
             .filter { $0.hasPrefix("conversations.corrupt-") }
@@ -762,5 +762,168 @@ private enum PromptRoute: String {
         case (.balanced, false, false): self = .balanced
         default: self = .other
         }
+    }
+}
+
+private final class RecoveryModelProtocol: URLProtocol {
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func stopLoading() {}
+    override func startLoading() {
+        let url = request.url!
+        let requested = request.value(forHTTPHeaderField: "Range")
+        let status: Int
+        let body: String
+        var headers: [String: String]
+        if url.lastPathComponent == "blocked" {
+            client?.urlProtocol(self, didReceive: HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: ["Content-Length": "629145600"])!, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocol(self, didLoad: Data(repeating: 1, count: 128 * 1024))
+            return
+        } else if url.lastPathComponent == "fallback" {
+            status = 200; body = "abcdef"; headers = ["Content-Length": "6"]
+        } else if requested == nil {
+            status = 200; body = "abc"; headers = ["Content-Length": "6"]
+        } else {
+            XCTAssertEqual(requested, "bytes=3-")
+            status = 206
+            body = "def"
+            headers = ["Content-Length": "3", "Content-Range": url.lastPathComponent == "invalid" ? "bytes 2-4/6" : "bytes 3-5/6"]
+        }
+        client?.urlProtocol(self, didReceive: HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: headers)!, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data(body.utf8))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+}
+
+extension CloudlessTests {
+    private func tinyModel(file: String, id: String = "fixture", size: Int64 = 6) -> MobileModelDefinition {
+        MobileModelDefinition(id: id, displayName: "Fixture", shortName: "Fixture", family: "test", role: .fast,
+                              tagline: "", description: "", parameterLabel: "", quantization: "", minRamGB: 0, recommendedRamGB: 0,
+                              sizeBytes: size, contextLength: 0, hfRepo: "cloudless/test", hfFile: file, hfRevision: "fixture",
+                              sha256: "bef57ec7f53a6d40beb640a780a639c83bc29ac8a9816f1fc6c5c6dcd93c4721")
+    }
+
+    func testInterruptedDownloadResumesAfterRestartAndValidatesBytes() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = ChatStore(baseDirectory: root)
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [RecoveryModelProtocol.self]
+        let model = tinyModel(file: "resumed")
+        do {
+            _ = try await ModelDownloader(store: store, configuration: config).download(model, storageLimitGB: nil) { _ in }
+            XCTFail("Short response should preserve the partial without installing")
+        } catch {}
+        store.clearCache()
+        let reopened = ChatStore(baseDirectory: root)
+        XCTAssertEqual(try Data(contentsOf: reopened.partialFile(model)), Data("abc".utf8))
+        let downloader = ModelDownloader(store: reopened, configuration: config)
+        do {
+            _ = try await downloader.download(tinyModel(file: "invalid"), storageLimitGB: nil) { _ in }
+            XCTFail("Mismatched range should preserve the previous bytes")
+        } catch {}
+        XCTAssertEqual(try Data(contentsOf: reopened.partialFile(model)), Data("abc".utf8))
+        let installed = try await downloader.download(model, storageLimitGB: nil) { _ in }
+        XCTAssertEqual(try String(contentsOf: installed, encoding: .utf8), "abcdef")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: reopened.partialFile(model).path))
+        try Data("xxx".utf8).write(to: reopened.partialFile(model))
+        do {
+            _ = try await downloader.download(model, storageLimitGB: nil) { _ in }
+            XCTFail("Bad digest cannot replace the installed file")
+        } catch {}
+        XCTAssertFalse(FileManager.default.fileExists(atPath: reopened.partialFile(model).path))
+        XCTAssertEqual(try String(contentsOf: installed, encoding: .utf8), "abcdef")
+        try Data("abc".utf8).write(to: reopened.partialFile(model))
+        let full = try await downloader.download(tinyModel(file: "fallback"), storageLimitGB: nil) { _ in }
+        XCTAssertEqual(try String(contentsOf: full, encoding: .utf8), "abcdef")
+        try Data("abc".utf8).write(to: reopened.partialFile(model))
+        try downloader.discardPartial(model)
+        XCTAssertEqual(reopened.partialBytes(model), 0)
+    }
+
+    func testConcurrentReservationHonorsCapAndPausePreservesBytes() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = ChatStore(baseDirectory: root)
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [RecoveryModelProtocol.self]
+        let downloader = ModelDownloader(store: store, configuration: config)
+        let first = tinyModel(file: "blocked", id: "first", size: 600 * 1024 * 1024)
+        let second = tinyModel(file: "blocked", id: "second", size: 600 * 1024 * 1024)
+        let started = expectation(description: "First download wrote its prefix")
+        let attempt = UUID()
+        let transfer = Task {
+            try await downloader.download(first, attemptID: attempt, storageLimitGB: 1) { _ in started.fulfill() }
+        }
+        await fulfillment(of: [started], timeout: 5)
+        do {
+            _ = try await downloader.download(second, storageLimitGB: 1) { _ in }
+            XCTFail("Concurrent downloads exceed 1 GB")
+        } catch ModelDownloadError.storageLimitExceeded(1) {}
+        downloader.cancel(attemptID: attempt)
+        do { _ = try await transfer.value; XCTFail("A paused model must not publish") }
+        catch ModelDownloadError.cancelled {}
+        XCTAssertEqual(store.partialBytes(first), 128 * 1024)
+        XCTAssertFalse(store.isModelInstalled(first))
+    }
+
+    @MainActor
+    func testUnsavedPictureCanBeExportedAndRetriedAndDeletionWaitsForCommit() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? fm.removeItem(at: root) }
+        let store = ChatStore(baseDirectory: root)
+        let message = ChatMessage(role: .assistant, content: "Pending")
+        let chat = Conversation(messages: [message])
+        try store.saveConversations([chat])
+        let vm = CloudlessViewModel(store: store)
+        // Simulate a disk error at the picture destination.
+        try fm.removeItem(at: store.picturesDirectory)
+        try Data().write(to: store.picturesDirectory)
+        let source = root.appendingPathComponent("sample.png")
+        let bytes = Data([1, 2, 3])
+        try bytes.write(to: source)
+        vm.pendingPicture = PendingPicture(conversationID: chat.id, messageID: message.id, prompt: "sample")
+        vm.finishPicture(at: source)
+        XCTAssertNotNil(vm.historySaveError)
+        XCTAssertNil(store.loadConversations().first?.messages.first?.pictureFile)
+        let name = try XCTUnwrap(vm.conversations.first?.messages.first?.pictureFile)
+        let archive = try store.exportArchive(vm.conversations, pendingPictures: vm.pendingPictureData)
+        let copy = ChatStore(baseDirectory: root.appendingPathComponent("copy"))
+        let added = try copy.restoreArchive(archive, into: [])
+        let copied = try XCTUnwrap(added.first?.messages.first?.pictureFile.flatMap(copy.pictureURL(named:)))
+        XCTAssertEqual(try Data(contentsOf: copied), bytes)
+        try fm.removeItem(at: store.picturesDirectory)
+        XCTAssertTrue(vm.saveHistory())
+        XCTAssertNil(vm.historySaveError)
+        let picture = try XCTUnwrap(store.pictureURL(named: name))
+        XCTAssertEqual(try Data(contentsOf: picture), bytes)
+        let history = root.appendingPathComponent("conversations.json")
+        try fm.removeItem(at: history)
+        try fm.createDirectory(at: history, withIntermediateDirectories: true)
+        vm.deleteConversation(chat.id)
+        XCTAssertNotNil(vm.historySaveError)
+        XCTAssertTrue(fm.fileExists(atPath: picture.path))
+        try fm.removeItem(at: history)
+        XCTAssertTrue(vm.saveHistory())
+        XCTAssertFalse(fm.fileExists(atPath: picture.path))
+    }
+
+    func testPortableArchivePreservesPicturesAndRollsBackFailedImport() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = ChatStore(baseDirectory: root)
+        let fixture = Data(#"{"format":"cloudless-chats","version":1,"pictures":{"example.png":"AQID"},"conversations":[{"id":"6F1C2D3E-0000-4000-8000-000000000001","title":"Shared","createdAt":1000,"updatedAt":2000,"messages":[{"id":"6F1C2D3E-0000-4000-8000-000000000002","role":"assistant","createdAt":2000,"reasoning":"","content":"Example","pictureFile":"example.png"}]}]}"#.utf8)
+        let destination = root.appendingPathComponent("conversations.json")
+        try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true)
+        XCTAssertThrowsError(try store.restoreArchive(fixture, into: []))
+        XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: store.picturesDirectory.path).isEmpty)
+        try FileManager.default.removeItem(at: destination)
+        let messages = try store.restoreArchive(fixture, into: []).first?.messages
+        let message = try XCTUnwrap(messages?.first)
+        XCTAssertEqual(message.createdAt, Date(timeIntervalSince1970: 2))
+        let picture = try XCTUnwrap(message.pictureFile.flatMap(store.pictureURL(named:)))
+        XCTAssertEqual(try Data(contentsOf: picture), Data([1, 2, 3]))
+        XCTAssertTrue(try store.restoreArchive(fixture, into: store.loadConversations()).isEmpty)
     }
 }

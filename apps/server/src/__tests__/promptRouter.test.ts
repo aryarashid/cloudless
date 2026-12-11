@@ -218,6 +218,8 @@ describe("routePrompt guidance", () => {
     const { systemGuidance } = route("Make a bar chart of US solar capacity from 2010 to 2024");
     expect(systemGuidance).toContain("```cloudless-chart");
     expect(systemGuidance).toContain("exact same length as labels");
+    expect(systemGuidance).toContain("use a verifiable source when available or ask for the data");
+    expect(systemGuidance).toContain("Never add a calendar year unless supplied.");
     expect(systemGuidance).toContain("Do NOT hand-code raw SVG or HTML");
   });
 

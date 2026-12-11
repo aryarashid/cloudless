@@ -19,6 +19,7 @@ import { ImageRuntime } from "./runtime/imageRuntime.js";
 import { AdaptiveInferenceRouter } from "./runtime/backendRouter.js";
 import { SetupOrchestrator } from "./runtime/setupOrchestrator.js";
 import { SpeechRuntime } from "./runtime/speechRuntime.js";
+import { migrateAppleProfile } from "./storage/appleProfile.js";
 import { CloudlessDatabase } from "./storage/database.js";
 import { StorageManager } from "./storage/storageManager.js";
 
@@ -32,6 +33,13 @@ async function main(): Promise<void> {
   }
 
   const paths = resolveCloudlessPaths();
+  if (process.env.CLOUDLESS_MAC_APP_STORE === "1" && process.env.CLOUDLESS_LEGACY_APPLE_DATA) {
+    try {
+      await migrateAppleProfile(process.env.CLOUDLESS_LEGACY_APPLE_DATA, paths.dataDir);
+    } catch (error) {
+      throw new Error("Could not import the earlier Cloudless chats.", { cause: error });
+    }
+  }
   await ensureCloudlessDirs(paths);
   const hardware = await detectHardware(paths.dataDir);
   const db = new CloudlessDatabase(paths.dbPath);

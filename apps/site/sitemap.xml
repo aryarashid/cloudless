@@ -2,7 +2,7 @@
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
   <url>
     <loc>https://becloudless.app/</loc>
-    <lastmod>2026-12-10</lastmod>
+    <lastmod>2026-12-11</lastmod>
   </url>
   <url>
     <loc>https://becloudless.app/privacy.html</loc>
@@ -11,5 +11,17 @@
   <url>
     <loc>https://becloudless.app/terms.html</loc>
     <lastmod>2026-12-10</lastmod>
+  </url>
+  <url>
+    <loc>https://becloudless.app/guides/local-projects.html</loc>
+    <lastmod>2026-12-11</lastmod>
+  </url>
+  <url>
+    <loc>https://becloudless.app/guides/private-documents.html</loc>
+    <lastmod>2026-12-11</lastmod>
+  </url>
+  <url>
+    <loc>https://becloudless.app/guides/offline-phone.html</loc>
+    <lastmod>2026-12-11</lastmod>
   </url>
 </urlset>

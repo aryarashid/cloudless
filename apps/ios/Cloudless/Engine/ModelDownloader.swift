@@ -32,6 +32,8 @@ public enum ModelDownloadError: LocalizedError {
     case httpError(Int)
     case checksumMismatch(expected: String, actual: String)
     case cancelled
+    case invalidRange
+    case alreadyDownloading
 
     public var errorDescription: String? {
         switch self {
@@ -46,7 +48,11 @@ public enum ModelDownloadError: LocalizedError {
         case .checksumMismatch:
             return "SHA-256 verification failed. The download was discarded."
         case .cancelled:
-            return "Download cancelled."
+            return "Download paused."
+        case .invalidRange:
+            return "The server returned an unexpected model size or byte range. Resume to try again."
+        case .alreadyDownloading:
+            return "This model is already downloading."
         }
     }
 }
@@ -57,8 +63,9 @@ struct DownloadSpeedSampler {
     private var bytes: Int64 = 0
     private var lastSpeed: Double = 0
 
-    init(start: Date = Date()) {
+    init(start: Date = Date(), bytes: Int64 = 0) {
         time = start
+        self.bytes = bytes
     }
 
     /// The speed to report for a progress update at `now`. Between samples this is the last
@@ -73,154 +80,116 @@ struct DownloadSpeedSampler {
     }
 }
 
-public final class ModelDownloader: NSObject, URLSessionDownloadDelegate {
+public final class ModelDownloader: @unchecked Sendable {
     private let store: ChatStore
-    private var session: URLSession!
-    private var activeTasks: [UUID: URLSessionDownloadTask] = [:]
-    private var activeAttemptByModel: [String: UUID] = [:]
-    private var cancelledAttempts: Set<UUID> = []
-    private var reservedBytesByAttempt: [UUID: Int64] = [:]
-    private var continuations: [Int: CheckedContinuation<URL, Error>] = [:]
-    private var progressHandlers: [Int: @Sendable (ModelDownloadProgress) -> Void] = [:]
-    private var attemptByTaskID: [Int: (attemptID: UUID, model: MobileModelDefinition)] = [:]
-    private var lastSample: [Int: DownloadSpeedSampler] = [:]
+    private let configuration: URLSessionConfiguration
+    private var active: [UUID: MobileModelDefinition] = [:]
+    private var tasks: [UUID: URLSessionTask] = [:]
+    private var paused: Set<UUID> = []
     private let lock = NSLock()
 
-    public init(store: ChatStore) {
+    public init(store: ChatStore, configuration: URLSessionConfiguration = .ephemeral) {
         self.store = store
-        super.init()
-        let config = URLSessionConfiguration.default
-        config.waitsForConnectivity = true
-        config.timeoutIntervalForRequest = 60
-        config.timeoutIntervalForResource = 24 * 3600
-        self.session = URLSession(configuration: config, delegate: self, delegateQueue: nil)
+        self.configuration = configuration
     }
 
-    public func download(
-        _ model: MobileModelDefinition,
-        attemptID: UUID = UUID(),
-        storageLimitGB: Int?,
-        onProgress: @escaping @Sendable (ModelDownloadProgress) -> Void
-    ) async throws -> URL {
-        // Atomically check capacity including already-reserved bytes from concurrent downloads.
-        try reserveCapacity(model: model, attemptID: attemptID, storageLimitGB: storageLimitGB)
-        defer { releaseReservation(attemptID: attemptID, modelId: model.id) }
+    public func discardPartial(_ model: MobileModelDefinition) throws {
+        try lock.withLock {
+            guard !active.values.contains(where: { $0.id == model.id }) else { throw ModelDownloadError.alreadyDownloading }
+            let file = store.partialFile(model)
+            if FileManager.default.fileExists(atPath: file.path) { try FileManager.default.removeItem(at: file) }
+        }
+    }
 
-        let tempFileURL: URL = try await withCheckedThrowingContinuation { continuation in
-            var request = URLRequest(url: model.downloadURL)
-            request.setValue("Cloudless-iOS/1.0", forHTTPHeaderField: "User-Agent")
-            let task = session.downloadTask(with: request)
-            lock.lock()
-            if cancelledAttempts.contains(attemptID) {
-                lock.unlock()
-                continuation.resume(throwing: ModelDownloadError.cancelled)
-                return
+    private func reserve(_ model: MobileModelDefinition, _ attempt: UUID, _ limitGB: Int?) throws {
+        try lock.withLock {
+            guard !active.values.contains(where: { $0.id == model.id }) else { throw ModelDownloadError.alreadyDownloading }
+            let usage = store.storageUsage(limitGB: limitGB)
+            let files = try FileManager.default.contentsOfDirectory(at: store.downloadsDirectory, includingPropertiesForKeys: [.fileSizeKey])
+            let lengths = Dictionary(uniqueKeysWithValues: try files.map { ($0.lastPathComponent, Int64(try $0.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0)) })
+            let remaining = (Array(active.values) + [model]).reduce(Int64(0)) { total, item in
+                total + max(0, item.sizeBytes - (lengths[store.partialFile(item).lastPathComponent] ?? 0))
             }
-            activeTasks[attemptID] = task
-            activeAttemptByModel[model.id] = attemptID
-            continuations[task.taskIdentifier] = continuation
-            progressHandlers[task.taskIdentifier] = onProgress
-            attemptByTaskID[task.taskIdentifier] = (attemptID, model)
-            lastSample[task.taskIdentifier] = DownloadSpeedSampler()
-            lock.unlock()
-            task.resume()
+            let required = remaining + 512 * 1024 * 1024
+            if usage.freeDiskBytes > 0 && usage.freeDiskBytes < required {
+                throw ModelDownloadError.insufficientDiskSpace(required: required, available: usage.freeDiskBytes)
+            }
+            if let limitGB, usage.modelsBytes + lengths.values.reduce(0, +) + remaining > Int64(limitGB) * 1_073_741_824 {
+                throw ModelDownloadError.storageLimitExceeded(limitGB: limitGB)
+            }
+            active[attempt] = model
         }
-
-        defer { try? FileManager.default.removeItem(at: tempFileURL) }
-
-        if isCancelled(attemptID) {
-            throw ModelDownloadError.cancelled
-        }
-
-        onProgress(ModelDownloadProgress(
-            modelId: model.id,
-            receivedBytes: model.sizeBytes,
-            totalBytes: model.sizeBytes,
-            speedBytesPerSecond: 0,
-            phase: .verifying
-        ))
-
-        let actualHash = try Self.sha256Hex(of: tempFileURL) { [weak self] in
-            self?.isCancelled(attemptID) == true || Task.isCancelled
-        }
-        if isCancelled(attemptID) || Task.isCancelled {
-            throw ModelDownloadError.cancelled
-        }
-        if actualHash != model.sha256.lowercased() {
-            throw ModelDownloadError.checksumMismatch(expected: model.sha256, actual: actualHash)
-        }
-
-        let destination = store.modelFileURL(for: model)
-        let fm = FileManager.default
-        try fm.createDirectory(at: store.modelsDirectory, withIntermediateDirectories: true)
-
-        // Final cancellation gate immediately before atomic publication.
-        if isCancelled(attemptID) || Task.isCancelled {
-            throw ModelDownloadError.cancelled
-        }
-        if fm.fileExists(atPath: destination.path) {
-            try fm.removeItem(at: destination)
-        }
-        try fm.moveItem(at: tempFileURL, to: destination)
-        var mutableDest = destination
-        var vals = URLResourceValues()
-        vals.isExcludedFromBackup = true
-        try? mutableDest.setResourceValues(vals)
-        return destination
     }
 
     public func cancel(attemptID: UUID) {
-        lock.lock()
-        cancelledAttempts.insert(attemptID)
-        let task = activeTasks.removeValue(forKey: attemptID)
-        for (modelId, activeID) in activeAttemptByModel where activeID == attemptID {
-            activeAttemptByModel.removeValue(forKey: modelId)
+        let task = lock.withLock {
+            paused.insert(attemptID)
+            return tasks[attemptID]
         }
-        lock.unlock()
         task?.cancel()
     }
 
-    public func activeStagingFilenames() -> Set<String> {
-        lock.lock()
-        defer { lock.unlock() }
-        return Set(activeAttemptByModel.map { (modelId, attemptID) in
-            "\(modelId)-\(attemptID.uuidString).part"
-        })
-    }
-
-    private func isCancelled(_ attemptID: UUID) -> Bool {
-        lock.lock()
-        defer { lock.unlock() }
-        return cancelledAttempts.contains(attemptID)
-    }
-
-    private func reserveCapacity(model: MobileModelDefinition, attemptID: UUID, storageLimitGB: Int?) throws {
-        lock.lock()
-        defer { lock.unlock() }
-        let usage = store.storageUsage(limitGB: storageLimitGB)
-        let alreadyReserved = reservedBytesByAttempt.values.reduce(0, +)
-        let requiredWithHeadroom = alreadyReserved + model.sizeBytes + 512 * 1024 * 1024
-        if usage.freeDiskBytes > 0 && usage.freeDiskBytes < requiredWithHeadroom {
-            throw ModelDownloadError.insufficientDiskSpace(required: requiredWithHeadroom, available: usage.freeDiskBytes)
-        }
-        if let limitGB = storageLimitGB {
-            let limitBytes = Int64(limitGB) * 1_073_741_824
-            if usage.modelsBytes + alreadyReserved + model.sizeBytes > limitBytes {
-                throw ModelDownloadError.storageLimitExceeded(limitGB: limitGB)
+    public func download(_ model: MobileModelDefinition, attemptID: UUID = UUID(), storageLimitGB: Int?,
+                         onProgress: @escaping @Sendable (ModelDownloadProgress) -> Void) async throws -> URL {
+        defer {
+            lock.withLock {
+                active[attemptID] = nil
+                tasks[attemptID] = nil
+                paused.remove(attemptID)
             }
         }
-        reservedBytesByAttempt[attemptID] = model.sizeBytes
+        try reserve(model, attemptID, storageLimitGB)
+        return try await withTaskCancellationHandler {
+            let partial = store.partialFile(model)
+            if store.partialBytes(model) > model.sizeBytes { try FileManager.default.removeItem(at: partial) }
+            var useRange = true
+            while store.partialBytes(model) < model.sizeBytes {
+                try checkPaused(attemptID)
+                let offset = useRange ? store.partialBytes(model) : 0
+                var request = URLRequest(url: model.downloadURL)
+                request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
+                request.setValue("Cloudless-iOS/1.0", forHTTPHeaderField: "User-Agent")
+                if offset > 0 { request.setValue("bytes=\(offset)-", forHTTPHeaderField: "Range") }
+                do {
+                    try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                        let transfer = ModelTransfer(model: model, file: partial, offset: offset, onProgress: onProgress, continuation: continuation)
+                        let session = URLSession(configuration: configuration, delegate: transfer, delegateQueue: nil)
+                        let task = session.dataTask(with: request)
+                        let shouldPause = lock.withLock {
+                            tasks[attemptID] = task
+                            return paused.contains(attemptID)
+                        }
+                        if shouldPause { task.cancel() } else { task.resume() }
+                    }
+                    useRange = true
+                } catch ModelDownloadError.httpError(416) where offset > 0 {
+                    useRange = false
+                } catch {
+                    try checkPaused(attemptID)
+                    throw error
+                }
+            }
+            try checkPaused(attemptID)
+            onProgress(ModelDownloadProgress(modelId: model.id, receivedBytes: model.sizeBytes, totalBytes: model.sizeBytes,
+                                              speedBytesPerSecond: 0, phase: .verifying))
+            let hash = try Self.sha256Hex(of: partial) { self.lock.withLock { self.paused.contains(attemptID) } || Task.isCancelled }
+            if hash != model.sha256.lowercased() {
+                try FileManager.default.removeItem(at: partial)
+                throw ModelDownloadError.checksumMismatch(expected: model.sha256, actual: hash)
+            }
+            let destination = store.modelFileURL(for: model)
+            try lock.withLock {
+                guard !paused.contains(attemptID), !Task.isCancelled else { throw ModelDownloadError.cancelled }
+                guard rename(partial.path, destination.path) == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+            }
+            return destination
+        } onCancel: {
+            self.cancel(attemptID: attemptID)
+        }
     }
 
-    private func releaseReservation(attemptID: UUID, modelId: String) {
-        lock.lock()
-        reservedBytesByAttempt.removeValue(forKey: attemptID)
-        activeTasks.removeValue(forKey: attemptID)
-        if activeAttemptByModel[modelId] == attemptID {
-            activeAttemptByModel.removeValue(forKey: modelId)
-        }
-        cancelledAttempts.remove(attemptID)
-        lock.unlock()
+    private func checkPaused(_ attempt: UUID) throws {
+        if Task.isCancelled || lock.withLock({ paused.contains(attempt) }) { throw ModelDownloadError.cancelled }
     }
 
     public static func sha256Hex(of fileURL: URL, shouldCancel: () -> Bool = { false }) throws -> String {
@@ -237,85 +206,96 @@ public final class ModelDownloader: NSObject, URLSessionDownloadDelegate {
         return hasher.finalize().map { String(format: "%02x", $0) }.joined()
     }
 
-    // MARK: URLSessionDownloadDelegate
+}
 
-    public func urlSession(
-        _ session: URLSession,
-        downloadTask: URLSessionDownloadTask,
-        didWriteData bytesWritten: Int64,
-        totalBytesWritten: Int64,
-        totalBytesExpectedToWrite: Int64
-    ) {
-        lock.lock()
-        let handler = progressHandlers[downloadTask.taskIdentifier]
-        let info = attemptByTaskID[downloadTask.taskIdentifier]
-        let speed = lastSample[downloadTask.taskIdentifier]?.speed(totalBytesWritten: totalBytesWritten) ?? 0
-        let cancelled = info.map { cancelledAttempts.contains($0.attemptID) } ?? true
-        lock.unlock()
+// URLSession serializes callbacks on its delegate queue. Stream directly to the app's private file
+// so bytes already received survive suspension, termination and connectivity loss.
+private final class ModelTransfer: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+    let model: MobileModelDefinition
+    let file: URL
+    let offset: Int64
+    let onProgress: @Sendable (ModelDownloadProgress) -> Void
+    let continuation: CheckedContinuation<Void, Error>
+    var handle: FileHandle?
+    var received: Int64 = 0
+    var limit: Int64 = 0
+    var failure: Error?
+    var sampler: DownloadSpeedSampler
+    var lastReport = Date.distantPast
 
-        guard !cancelled, let handler, let model = info?.model else { return }
-        let total = totalBytesExpectedToWrite > 0 ? totalBytesExpectedToWrite : model.sizeBytes
-        handler(ModelDownloadProgress(
-            modelId: model.id,
-            receivedBytes: totalBytesWritten,
-            totalBytes: total,
-            speedBytesPerSecond: speed,
-            phase: .downloading
-        ))
+    init(model: MobileModelDefinition, file: URL, offset: Int64, onProgress: @escaping @Sendable (ModelDownloadProgress) -> Void,
+         continuation: CheckedContinuation<Void, Error>) {
+        self.model = model
+        self.file = file
+        self.offset = offset
+        self.onProgress = onProgress
+        self.continuation = continuation
+        self.sampler = DownloadSpeedSampler(bytes: offset)
     }
 
-    public func urlSession(
-        _ session: URLSession,
-        downloadTask: URLSessionDownloadTask,
-        didFinishDownloadingTo location: URL
-    ) {
-        lock.lock()
-        let info = attemptByTaskID.removeValue(forKey: downloadTask.taskIdentifier)
-        let continuation = continuations.removeValue(forKey: downloadTask.taskIdentifier)
-        progressHandlers.removeValue(forKey: downloadTask.taskIdentifier)
-        lastSample.removeValue(forKey: downloadTask.taskIdentifier)
-        if let info { activeTasks.removeValue(forKey: info.attemptID) }
-        let cancelled = info.map { cancelledAttempts.contains($0.attemptID) } ?? false
-        lock.unlock()
-
-        if cancelled {
-            continuation?.resume(throwing: ModelDownloadError.cancelled)
-            return
-        }
-
-        if let http = downloadTask.response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
-            continuation?.resume(throwing: ModelDownloadError.httpError(http.statusCode))
-            return
-        }
-
-        let uniqueName = "\(info?.model.id ?? "model")-\(info?.attemptID.uuidString ?? UUID().uuidString).part"
-        let staging = store.cacheDirectory.appendingPathComponent(uniqueName)
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
+                    completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
         do {
-            let fm = FileManager.default
-            try fm.createDirectory(at: store.cacheDirectory, withIntermediateDirectories: true)
-            if fm.fileExists(atPath: staging.path) { try fm.removeItem(at: staging) }
-            try fm.moveItem(at: location, to: staging)
-            continuation?.resume(returning: staging)
+            guard let http = response as? HTTPURLResponse else { throw ModelDownloadError.invalidRange }
+            switch http.statusCode {
+            case 200:
+                received = 0
+                limit = model.sizeBytes
+            case 206:
+                let range = (http.value(forHTTPHeaderField: "Content-Range") ?? "").split(separator: " ")
+                let bounds = range.last?.split(separator: "/")
+                let positions = bounds?.first?.split(separator: "-")
+                guard range.count == 2, range.first == "bytes", bounds?.count == 2, bounds?.last.flatMap({ Int64($0) }) == model.sizeBytes,
+                      positions?.count == 2, positions?.first.flatMap({ Int64($0) }) == offset,
+                      let end = positions?.last.flatMap({ Int64($0) }), end >= offset, end < model.sizeBytes else {
+                    throw ModelDownloadError.invalidRange
+                }
+                received = offset
+                limit = end + 1
+            default: throw ModelDownloadError.httpError(http.statusCode)
+            }
+            if let length = http.value(forHTTPHeaderField: "Content-Length"), Int64(length) != limit - received {
+                throw ModelDownloadError.invalidRange
+            }
+            if !FileManager.default.fileExists(atPath: file.path) { try Data().write(to: file) }
+            let target = try FileHandle(forWritingTo: file)
+            handle = target
+            if received == 0 { try target.truncate(atOffset: 0) }
+            guard try target.seekToEnd() == UInt64(received) else { throw ModelDownloadError.invalidRange }
+            completionHandler(.allow)
         } catch {
-            continuation?.resume(throwing: error)
+            failure = error
+            completionHandler(.cancel)
         }
     }
 
-    public func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
-        guard let error else { return }
-        lock.lock()
-        let info = attemptByTaskID.removeValue(forKey: task.taskIdentifier)
-        let continuation = continuations.removeValue(forKey: task.taskIdentifier)
-        progressHandlers.removeValue(forKey: task.taskIdentifier)
-        lastSample.removeValue(forKey: task.taskIdentifier)
-        if let info { activeTasks.removeValue(forKey: info.attemptID) }
-        lock.unlock()
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        guard failure == nil, let handle else { return }
+        do {
+            guard Int64(data.count) <= limit - received else { throw ModelDownloadError.invalidRange }
+            try handle.write(contentsOf: data)
+            received += Int64(data.count)
+            let now = Date()
+            if now.timeIntervalSince(lastReport) >= 0.25 {
+                lastReport = now
+                onProgress(ModelDownloadProgress(modelId: model.id, receivedBytes: received, totalBytes: model.sizeBytes,
+                                                  speedBytesPerSecond: sampler.speed(totalBytesWritten: received, now: now), phase: .downloading))
+            }
+        } catch {
+            failure = error
+            dataTask.cancel()
+        }
+    }
 
-        let nsErr = error as NSError
-        if nsErr.domain == NSURLErrorDomain && nsErr.code == NSURLErrorCancelled {
-            continuation?.resume(throwing: ModelDownloadError.cancelled)
-        } else {
-            continuation?.resume(throwing: error)
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        session.finishTasksAndInvalidate()
+        do {
+            try handle?.close()
+            if let failure = failure ?? error { throw failure }
+            guard handle != nil, received == limit else { throw ModelDownloadError.invalidRange }
+            continuation.resume()
+        } catch {
+            continuation.resume(throwing: error)
         }
     }
 }

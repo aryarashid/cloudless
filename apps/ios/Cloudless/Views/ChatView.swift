@@ -1,5 +1,19 @@
 import StoreKit
 import SwiftUI
+import UniformTypeIdentifiers
+
+private struct ChatArchiveDocument: FileDocument {
+    static let readableContentTypes = [UTType.json]
+    let data: Data
+    init(data: Data) { self.data = data }
+    init(configuration: ReadConfiguration) throws {
+        guard let data = configuration.file.regularFileContents else { throw CocoaError(.fileReadCorruptFile) }
+        self.data = data
+    }
+    func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
+        FileWrapper(regularFileWithContents: data)
+    }
+}
 
 public struct ChatView: View {
     @Bindable var vm: CloudlessViewModel
@@ -8,6 +22,13 @@ public struct ChatView: View {
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.requestReview) private var requestReview
     @State private var scheduledReview: UUID?
+    @State private var searchOnceShown = false
+    @State private var oneTimeQuery = ""
+    @State private var exportingArchive = false
+    @State private var importingArchive = false
+    @State private var archiveDocument: ChatArchiveDocument?
+    @State private var archiveNotice: String?
+    @State private var archiveFilename = "Cloudless chats"
     #if os(macOS)
     @Environment(\.appearsActive) private var windowIsActive
     #endif
@@ -56,6 +77,24 @@ public struct ChatView: View {
                 requestReview()
             }
         }
+        .fileExporter(isPresented: $exportingArchive, document: archiveDocument, contentType: .json, defaultFilename: archiveFilename) { result in
+            archiveDocument = nil
+            if case .failure(let error) = result { archiveNotice = error.localizedDescription }
+        }
+        .fileImporter(isPresented: $importingArchive, allowedContentTypes: [.json]) { result in
+            do {
+                let url = try result.get()
+                let accessed = url.startAccessingSecurityScopedResource()
+                defer { if accessed { url.stopAccessingSecurityScopedResource() } }
+                let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
+                guard size <= ChatStore.maximumArchiveBytes else { throw ChatStore.ArchiveError.tooLarge }
+                let count = try vm.restoreChatArchive(Data(contentsOf: url, options: .mappedIfSafe))
+                archiveNotice = count == 0 ? "These chats are already on this device." : "Restored \(count) chat(s)."
+            } catch { archiveNotice = error.localizedDescription }
+        }
+        .alert("Chat archive", isPresented: Binding(get: { archiveNotice != nil }, set: { if !$0 { archiveNotice = nil } })) {
+            Button("Done", role: .cancel) {}
+        } message: { Text(archiveNotice ?? "") }
         .sheet(isPresented: $vm.showSettings) {
             SettingsView(vm: vm)
         }
@@ -67,6 +106,19 @@ public struct ChatView: View {
         )
         .onChange(of: vm.pictureSheetShown) { _, shown in
             if !shown { vm.pictureSheetClosed() }
+        }
+    }
+
+    private func prepareArchive(_ conversations: [Conversation]) {
+        let store = vm.store
+        let pendingPictures = vm.pendingPictureData
+        archiveFilename = conversations.count == 1 ? "Cloudless chat" : "Cloudless chats"
+        Task {
+            do {
+                let data = try await Task.detached { try store.exportArchive(conversations, pendingPictures: pendingPictures) }.value
+                archiveDocument = ChatArchiveDocument(data: data)
+                exportingArchive = true
+            } catch { archiveNotice = error.localizedDescription }
         }
     }
 
@@ -176,6 +228,18 @@ public struct ChatView: View {
                     emptyState
                 }
 
+                if let error = vm.historySaveError {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Unsaved chat history").font(.headline)
+                        Text(error).font(.caption)
+                        HStack {
+                            Button("Retry") { vm.saveHistory() }
+                            Button("Export") { prepareArchive(vm.conversations) }
+                        }
+                    }
+                    .padding(8)
+                }
+
                 if let err = vm.activeGenerationError {
                     errorBanner(err)
                 }
@@ -208,6 +272,16 @@ public struct ChatView: View {
                 }
 
                 ToolbarItemGroup(placement: .barTrailing) {
+                    Menu {
+                        Button("Export this chat") {
+                            if let chat = vm.activeConversation { prepareArchive([chat]) }
+                        }.disabled(vm.activeConversation == nil)
+                        Button("Export all chats") { prepareArchive(vm.conversations) }
+                            .disabled(vm.conversations.isEmpty)
+                        Button("Restore chats from file") { importingArchive = true }
+                            .disabled(vm.isGenerating)
+                    } label: { Image(systemName: "archivebox") }
+                    .accessibilityLabel("Chat archives")
                     Button {
                         vm.newChat()
                     } label: {
@@ -347,7 +421,7 @@ public struct ChatView: View {
                             .font(.caption2.monospacedDigit())
                             .foregroundStyle(CloudlessTheme.inkSecondary)
                         Spacer()
-                        Button("Cancel") { vm.cancelDownload(starter) }
+                        Button("Pause") { vm.cancelDownload(starter) }
                             .font(.caption2.weight(.medium))
                             .foregroundStyle(CloudlessTheme.inkSecondary)
                     }
@@ -383,7 +457,7 @@ public struct ChatView: View {
         Button {
             vm.startDownload(starter)
         } label: {
-            Text("Download \(starter.shortName)")
+            Text(vm.pausedDownloads[starter.id] == nil ? "Download \(starter.shortName)" : "Resume \(starter.shortName)")
                 .font(.subheadline.weight(.semibold))
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: .infinity)
@@ -502,6 +576,26 @@ public struct ChatView: View {
 
                 HStack(spacing: 10) {
                     modelPickerMenu
+                    Button {
+                        oneTimeQuery = String(vm.composerText.prefix(WebSearchIntent.maxQueryLength))
+                        searchOnceShown = true
+                    } label: {
+                        Label(vm.settings.webSearchEnabled ? "Auto web" : "Local only", systemImage: "globe")
+                            .font(.caption)
+                    }
+                    .accessibilityHint("Edit a query and search DuckDuckGo once")
+                    .disabled(vm.isGenerating)
+                    .alert("Search DuckDuckGo once?", isPresented: $searchOnceShown) {
+                        TextField("Search query", text: $oneTimeQuery)
+                        Button("Search once") {
+                            let query = oneTimeQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+                            vm.sendPrompt(vm.composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? query : nil, searchOnce: query)
+                        }
+                        .disabled(oneTimeQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || oneTimeQuery.count > WebSearchIntent.maxQueryLength)
+                        Button("Cancel", role: .cancel) {}
+                    } message: {
+                        Text("DuckDuckGo receives this query. Cloudless may open result pages and uses them in this reply.")
+                    }
 
                     Spacer()
 

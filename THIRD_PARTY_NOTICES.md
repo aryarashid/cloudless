@@ -115,9 +115,10 @@ the others are downloaded on first use.
 | Program | Licence | Source |
 | --- | --- | --- |
 | llama.cpp | MIT | https://github.com/ggml-org/llama.cpp |
-| stable-diffusion.cpp (included in the Android app) | MIT | https://github.com/leejet/stable-diffusion.cpp |
+| stable-diffusion.cpp (included on Android and in the Mac App Store build) | MIT | https://github.com/leejet/stable-diffusion.cpp |
 | whisper.cpp (included in the desktop apps) | MIT | https://github.com/ggml-org/whisper.cpp |
 | MLX LM | MIT | https://github.com/ml-explore/mlx-lm |
+| CPython and the MLX runtime (Mac App Store, Apple silicon) | Python Software Foundation and individual package licences included with the interpreter and its packages | https://github.com/astral-sh/python-build-standalone and https://github.com/ml-explore/mlx-lm |
 | faster-whisper | MIT | https://github.com/SYSTRAN/faster-whisper |
 
 ## App foundation

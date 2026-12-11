@@ -1116,6 +1116,8 @@ export const api = {
     request<ModelControlOptions>(`/api/models/${id(modelId)}/controls`, { method: "PATCH", body: patch }),
 
   // Settings
+  chatPermissions: (conversationId: string | null, signal?: AbortSignal) =>
+    request<import("@cloudless/shared").ChatPermissions>(`/api/permissions${conversationId ? "?conversationId=" + id(conversationId) : ""}`, { signal }),
   getSettings: (signal?: AbortSignal) => request<AppSettings>("/api/settings", { signal }),
   updateSettings: (patch: Partial<AppSettings>) =>
     request<AppSettings>("/api/settings", { method: "PATCH", body: patch }),

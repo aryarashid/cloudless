@@ -35,7 +35,7 @@ public enum WebSearchIntent {
 
     /// Writing and code tasks work on text the person gave, so a time word there is not a request for news.
     private static let taskPattern =
-        #"^(?:please\s+)?(?:write|draft|rewrite|translate|summari[sz]e|proofread|edit|fix|refactor|explain\s+this|convert|format)\b"#
+        #"^(?:(?:hey\s+)?(?:can|could|would|will)\s+you\s+)?(?:please\s+)?(?:write|draft|rewrite|translate|summari[sz]e|proofread|edit|fix|refactor|explain\s+this|convert|format|remind(?:\s+me)?|(?:set|add|create|schedule)\s+(?:(?:me|us)\s+)?(?:a\s+)?reminder|remember\s+(?:to|that))\b"#
 
     /// Words left over after the ask in "search the web for the answer" that name no topic.
     private static let fillerWords: Set<String> = [
@@ -75,7 +75,8 @@ public enum WebSearchIntent {
         if explicit {
             if namesNoTopic(trimmed) {
                 if let previous = previousUserPrompt?.trimmingCharacters(in: .whitespacesAndNewlines),
-                   !previous.isEmpty, !previous.contains("```") {
+                   !previous.isEmpty, previous.utf16.count <= 300, !previous.contains("```"),
+                   !matches(taskRegex, previous), !matches(refusalRegex, previous) {
                     return shortQuery(from: previous)
                 }
                 return nil

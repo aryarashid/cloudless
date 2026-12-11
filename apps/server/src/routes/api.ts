@@ -109,7 +109,8 @@ import { ConversationCrashGuard, TurnLoopGuard } from "../runtime/loopGuard.js";
 import { OutputStore } from "../runtime/outputStore.js";
 import { buildProjectBrief } from "../runtime/projectBrief.js";
 import { CustomModelError, type UserModelService } from "../models/userModels.js";
-import { isBareContinuation, routePrompt } from "../runtime/promptRouter.js";
+import { numericChartFromPrompt } from "../runtime/numericChart.js";
+import { isBareContinuation, pictureToolChoice, routePrompt } from "../runtime/promptRouter.js";
 import { RunRecorder, runHoldsWork } from "../runtime/runRecorder.js";
 import { decideSurfaceState, toolNamesForSurface } from "../runtime/surfaces.js";
 import { TaskRunner, type ActiveTask } from "../runtime/taskRunner.js";
@@ -2290,7 +2291,7 @@ export function createApiServer({
         const workflowSnapshot = renderWorkflowIndex(workflows, contextLength);
         if (workflowSnapshot !== promptState?.workflowSnapshot) db.setPromptSnapshots(id, { workflowSnapshot });
         const caps: AgentCapabilities = {
-          imageAvailable: Boolean(imageRuntime),
+          imageAvailable: Boolean(imageRuntime) && pictureToolChoice(promptInput) === true,
           webAccessEnabled: settings.webAccessEnabled !== false,
           workspacePath: linkedWorkspace,
           localComputerAvailable: privileged,
@@ -2381,6 +2382,20 @@ export function createApiServer({
         observeEvent = (event) => turnRecorder.onEvent(event);
         send({ type: "run_started", runId: run.id, surface: surfaceState.surface });
         broadcastRunState(id);
+        const chart = routed.intent === "chart" && !linkedWorkspace && !userMessage.attachments?.length
+          ? numericChartFromPrompt(promptInput) : null;
+        if (chart && !signal.aborted && db.hasMessage(id, userMessage.id)) {
+          task.setPhase("finishing");
+          const message = db.addMessage({ conversationId: id, role: "assistant", modelId: null, content: chart.content });
+          if (firstExchange && db.getConversation(id)?.title === "New chat") {
+            db.updateConversation(id, { title: chart.title });
+            send({ type: "title_updated", conversationId: id, title: chart.title });
+          }
+          const finished = finishRun("done", { messageId: message.id });
+          if (finished) send({ type: "run_finished", run: finished });
+          send({ type: "done", message });
+          return;
+        }
       const getProjector = async (target: ModelState, keep: readonly string[] = []) => {
         signal.throwIfAborted();
         const onDisk = modelManager.getMmprojPath?.(target.definition.id);
@@ -2507,7 +2522,11 @@ export function createApiServer({
         if (message.role !== "user" || index === latestUserIndex) return;
         rawMessages = withNoteAt(rawMessages, index, sentRequestNotes.get(message.id) ?? "");
       });
-      const requestNote = joinRequestNotes([workSoFar ?? "", routingHintFrom(routed.systemGuidance)]);
+      const hasPagedPdf = historyMessages.some((message) => message.attachments?.some((file) =>
+        file.kind === "document" && /\.pdf$/i.test(file.name) && /^\[Page 1\]\r?\n/.test(file.content)));
+      const requestNote = joinRequestNotes([workSoFar ?? "", routingHintFrom(routed.systemGuidance),
+        hasPagedPdf ? "For facts from an attached PDF with [Page N] headings, cite the corresponding page number. Say when a page could not be read." : "",
+      ]);
       rawMessages = withNoteAt(rawMessages, latestUserIndex, requestNote);
       if (latestUserIndex !== -1) {
         const requestId = historyMessages[latestUserIndex]!.id;
@@ -2941,7 +2960,11 @@ export function createApiServer({
               content: ticket.content,
               previousAssistantHadCode: previousAssistantHadCode || hasClosedFencedBlock(partialContent),
             });
-            if (!sameSurface(surfaceState, nextSurface)) {
+            const pictureChoice = pictureToolChoice(ticket.content);
+            const offerPictures = Boolean(imageRuntime) && (pictureChoice ?? caps.imageAvailable);
+            if (!sameSurface(surfaceState, nextSurface) || offerPictures !== caps.imageAvailable) {
+              caps.imageAvailable = offerPictures;
+              if (!offerPictures) allowedToolNames.delete("generate_image");
               surfaceState = nextSurface;
               db.setPromptSnapshots(id, { surfaceState });
               for (const name of toolNamesForSurface(caps, surfaceState)) allowedToolNames.add(name);
@@ -4400,7 +4423,7 @@ export function createApiServer({
     }
     const privilegedRoute = route === "/api/devices" || route.startsWith("/api/devices/") ||
       route === "/api/preview" || route.startsWith("/api/preview/") || route === "/api/found-workflows" ||
-      route === "/api/connections" || route.startsWith("/api/connections/") ||
+      route === "/api/permissions" || route === "/api/connections" || route.startsWith("/api/connections/") ||
       /^\/api\/conversations\/[^/]+\/workspace(?:\/|$)/.test(route);
     if (privilegedRoute && !privileged) throw new HttpError(403, PRIVILEGED_TOKEN_REQUIRED);
     if (route === "/api/visual-frame" && method === "POST") {
@@ -5065,6 +5088,26 @@ export function createApiServer({
       }
     }
     if (route === "/api/found-workflows" && method === "GET") return json(res, await foundWorkflowList());
+    if (route === "/api/permissions" && method === "GET") {
+      const chatId = target.searchParams.get("conversationId");
+      const conversation = chatId ? getConversation(chatId) : null;
+      const enabled = connectionsOffReason() === null;
+      const rows = enabled ? (await connectionList()).connections : [];
+      let workspace: WorkspaceIdentity | null = null;
+      if (chatId && conversation?.workspacePath) {
+        try { workspace = currentWorkspace(chatId); } catch { /* A moved or replaced folder has no effective grants. */ }
+      }
+      const grants = chatId ? sessionApprovals.get(chatId) : undefined;
+      const foundInUse = chatId && db.getAttachedWorkflowState(chatId).attached?.kind === "found";
+      return json(res, {
+        web: db.getSettings().webAccessEnabled !== false,
+        folder: workspace?.path ?? null,
+        folderUnconfirmed: Boolean(conversation?.workspacePath && !workspace),
+        savedCommands: workspace && !foundInUse ? db.commandGrantCount(workspace.key) : 0,
+        sessionApprovals: (grants?.get("")?.size ?? 0) + (workspace ? grants?.get(workspace.key)?.size ?? 0 : 0),
+        connections: { enabled, allowed: rows.filter((row) => row.state === "allowed").length, ask: rows.filter((row) => row.state === "ask").length },
+      } satisfies import("@cloudless/shared").ChatPermissions);
+    }
     if (route === "/api/connections" && method === "GET") return json(res, await connectionList());
     // Forgets the stored yes for one connection, so it asks again. A running copy is stopped.
     const connectionGrantRoute = /^\/api\/connections\/([^/]+)\/grant$/.exec(route);

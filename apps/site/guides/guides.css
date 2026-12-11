@@ -1,0 +1,44 @@
+@font-face {
+  font-family: Jost;
+  src: url("/fonts/jost-latin.woff2") format("woff2");
+  font-weight: 100 900;
+  font-display: swap;
+}
+:root {
+  color-scheme: light dark;
+  --page: #faf9f6;
+  --text: #24221e;
+  --subtle: #58554d;
+  --line: #cfcac1;
+  --focus: #174879;
+}
+@media (prefers-color-scheme: dark) {
+  :root { --page: #17181a; --text: #f2f1ed; --subtle: #c3c0bb; --line: #545650; --focus: #9bcaff; }
+}
+* { box-sizing: border-box; }
+body { margin: 0; color: var(--text); background: var(--page); font: 1.0625rem/1.55 Jost, system-ui, sans-serif; }
+header, main, footer { width: min(72rem, 100%); margin-inline: auto; padding-inline: max(1.25rem, env(safe-area-inset-left), env(safe-area-inset-right)); }
+nav { display: flex; align-items: center; flex-wrap: wrap; gap: .5rem 1.5rem; padding-block: .5rem; }
+header nav { justify-content: space-between; border-bottom: 1px solid var(--line); }
+nav a { display: inline-flex; align-items: center; min-height: 44px; }
+a { color: inherit; text-underline-offset: .16em; }
+a:hover { text-decoration-thickness: 2px; }
+a:focus-visible { outline: 3px solid var(--focus); outline-offset: 3px; }
+.brand { font-size: 1.4rem; font-weight: 650; text-decoration: none; }
+.skip { position: absolute; padding: .6rem 1rem; background: var(--page); transform: translateY(-150%); }
+.skip:focus { transform: none; }
+main { padding-block: clamp(2rem, 5vw, 4.5rem); overflow-wrap: break-word; }
+h1 { max-width: 18ch; font-size: clamp(2.2rem, 6vw, 4.7rem); letter-spacing: -.045em; font-weight: 600; line-height: 1.02; margin: 0; }
+.lead { max-width: 60ch; margin-block: 1rem 2.5rem; font-size: clamp(1.125rem, 2vw, 1.4rem); color: var(--subtle); }
+.guide-layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.12fr); gap: clamp(1.5rem, 5vw, 4rem); align-items: start; }
+section + section { margin-top: 1.4rem; }
+h2 { font-size: 1.4rem; margin: 0 0 .3rem; line-height: 1.2; }
+p { margin: 0; }
+figure { margin: 0; }
+img { display: block; max-width: 100%; width: 100%; height: auto; border-radius: .5rem; border: 1px solid var(--line); }
+figure.phone { max-width: 17.5rem; justify-self: center; }
+figcaption { font-size: .98rem; color: var(--subtle); margin-top: .7rem; }
+.action { display: inline-block; margin-top: 1.5rem; padding: .55rem 1.15rem; min-height: 44px; border-radius: 1.5rem; color: var(--page); background: var(--text); text-decoration: none; font-weight: 600; }
+footer nav { border-top: 1px solid var(--line); padding-block: 1rem 2rem; color: var(--subtle); }
+@media (max-width: 46rem) { .guide-layout { grid-template-columns: 1fr; } }
+@media (forced-colors: active) { .action { border: 1px solid ButtonText; } }

@@ -109,7 +109,10 @@ export const PINNED_SNAPSHOT_BOOTSTRAP = [
   "if not local and offline:",
   "    sys.stderr.write('CLOUDLESS_MLX_OFFLINE_MISS\\n')",
   "    sys.exit(3)",
-  "out = local if local else snapshot_download(repo_id=repo, revision=rev)",
+  "store = os.getenv('CLOUDLESS_MAC_APP_STORE') == '1'",
+  "files = ['*.json', '*.safetensors', '*.npz', '*.model', '*.tiktoken', '*.txt', '*.jinja'] if store else None",
+  "options = {'allow_patterns': files} if store else {}",
+  "out = local if local else snapshot_download(repo_id=repo, revision=rev, **options)",
   "if not _complete(out):",
   "    raise RuntimeError('Incomplete MLX snapshot: missing required model files')",
   "print(out)",
@@ -326,20 +329,22 @@ export class MlxRuntime extends EventEmitter {
     const pythons: Array<{ python: string; source: MlxSource }> = [];
     const fromEnv = process.env.CLOUDLESS_MLX_PYTHON?.trim();
     if (fromEnv) pythons.push({ python: fromEnv, source: "env" });
-    pythons.push({ python: this.managedPython, source: "managed" });
+    const store = process.env.CLOUDLESS_MAC_APP_STORE === "1";
+    if (!store) pythons.push({ python: this.managedPython, source: "managed" });
     for (const { python, source } of pythons) {
       if (!(await isExecutable(python))) continue;
       const version = await importMlxVersion(python, this.probes);
       if (version !== null) {
         return {
           source,
-          command: { cmd: python, args: ["-c", SERVER_BOOTSTRAP] },
-          python: { cmd: python, args: [] },
+          command: { cmd: python, args: [...(store ? ["-P", "-s", "-B"] : []), "-c", SERVER_BOOTSTRAP] },
+          python: { cmd: python, args: store ? ["-P", "-s", "-B"] : [] },
           version,
         };
       }
     }
 
+    if (store) return null;
     // 2. `mlx_lm.server` installed with pipx, uv tool or Homebrew.
     const server = await findOnPath("mlx_lm.server", this.probes);
     if (server) {
@@ -364,7 +369,7 @@ export class MlxRuntime extends EventEmitter {
   }
 
   private findUv(): Promise<string | null> {
-    return findOnPath("uv", this.probes);
+    return process.env.CLOUDLESS_MAC_APP_STORE === "1" ? Promise.resolve(null) : findOnPath("uv", this.probes);
   }
 
   /* ------------------------------- install ------------------------------- */
@@ -565,6 +570,7 @@ export class MlxRuntime extends EventEmitter {
 
       const childEnv: NodeJS.ProcessEnv = {
         ...process.env,
+        ...storePythonEnv(command.cmd),
         PYTHONUNBUFFERED: "1",
         HF_HUB_DISABLE_TELEMETRY: "1",
         HF_HOME: mlxCacheDir,
@@ -576,6 +582,7 @@ export class MlxRuntime extends EventEmitter {
       assertNotStopped();
 
       // Resolve pinned 40-char Hugging Face commit into HF_HOME so MLX never tracks a floating branch.
+      if (process.env.CLOUDLESS_MAC_APP_STORE === "1" && !revision) throw new Error("This model has no pinned Apple MLX weights.");
       let modelTarget = repo;
       if (revision) {
         const python =
@@ -606,6 +613,7 @@ export class MlxRuntime extends EventEmitter {
         assertNotStopped();
       }
 
+      if (process.env.CLOUDLESS_MAC_APP_STORE === "1") childEnv.HF_HUB_OFFLINE = "1";
       let port: number;
       try {
         port = await getFreePort();
@@ -1164,12 +1172,18 @@ const MLX_PROBE = [
   "sys.stdout.write(v)",
 ].join("\n");
 
+function storePythonEnv(python: string): NodeJS.ProcessEnv {
+  return process.env.CLOUDLESS_MAC_APP_STORE === "1"
+    ? { PYTHONHOME: path.resolve(path.dirname(python), "../Resources"), PYTHONPATH: undefined }
+    : {};
+}
+
 async function importMlxVersion(python: string, probes: ProbeProcesses): Promise<string | null> {
   try {
     const { stdout } = await probes.exec(
       python,
-      ["-c", MLX_PROBE],
-      { timeout: DETECT_TIMEOUT_MS, env: { ...process.env, PYTHONHOME: undefined } },
+      [...(process.env.CLOUDLESS_MAC_APP_STORE === "1" ? ["-P", "-s", "-B"] : []), "-c", MLX_PROBE],
+      { timeout: DETECT_TIMEOUT_MS, env: { ...process.env, PYTHONHOME: undefined, ...storePythonEnv(python) } },
     );
     return stdout.trim() || "unknown";
   } catch {

@@ -79,7 +79,9 @@ describe("public site metadata", () => {
 
     const sitemap = readSite("sitemap.xml");
     const sitemapLocs = [...sitemap.matchAll(/<loc>([^<]+)<\/loc>/g)].map((match) => match[1]);
-    expect(sitemapLocs).toEqual([SITE_URL, `${SITE_URL}privacy.html`, `${SITE_URL}terms.html`]);
+    expect(sitemapLocs).toEqual([SITE_URL, `${SITE_URL}privacy.html`, `${SITE_URL}terms.html`,
+      `${SITE_URL}guides/local-projects.html`, `${SITE_URL}guides/private-documents.html`,
+      `${SITE_URL}guides/offline-phone.html`]);
     expect(sitemap).toMatch(/<lastmod>\d{4}-\d{2}-\d{2}<\/lastmod>/);
   });
 
@@ -171,16 +173,23 @@ describe("public site metadata", () => {
       expect(content, name).toContain("Image Playground");
       expect(content, name).toContain("Pocket Studio");
       expect(content, name).toContain("SDXS-512");
-      expect(content, name).toContain("v1.0.2");
+      expect(content, name).toContain("v1.0.3");
       expect(content, name).not.toContain("TestFlight");
       expect(content, name).not.toContain("in review;");
       expect(content, name).not.toContain("v1.0.1");
-      expect(content, name).toContain("Google Play Internal");
-      expect(content, name).toContain("Google Play review");
+      expect(content, name).toContain("signed APK");
+      expect(content, name).not.toMatch(/Google Play Internal|in (?:Google )?Play review/i);
       expect(content, name).not.toContain("v2.7.8");
       expect(content, name).not.toContain("live on Google Play");
       expect(content, name).not.toContain("—");
     }
+  });
+
+  it("distinguishes the desktop catalog from phone models in the hero", () => {
+    const hero = html.match(/<p class="hero-lead[^>]*>([\s\S]*?)<\/p>/)![1]!;
+    expect(hero).toContain("on your computer");
+    expect(hero).toMatch(/Qwen 3\.5 and Gemma 4 on your phone/);
+    expect(hero).not.toContain("on your own computer and phone");
   });
 
   it("describes the app in valid SoftwareApplication structured data", () => {
@@ -1078,12 +1087,12 @@ describe("public site metadata", () => {
 
     const windows = noteFor("Mozilla/5.0 (Windows NT 10.0; Win64; x64)", "Win32");
     expect(windows.target).toBe("win");
-    expect(windows.note).toMatch(/^v[\d.]+ for Windows 10 or 11 \(64-bit\), \d+ MB\. Not signed yet: if Windows says it protected your PC, choose More info, then Run anyway\.$/);
+    expect(windows.note).toMatch(/^v[\d.]+ for Windows 10 or 11 \(64-bit\), \d+ MB\. Unsigned installer\. Check the SHA-256 checksum before opening it\.$/);
     const linux = noteFor("Mozilla/5.0 (X11; Linux x86_64; rv:133.0) Gecko/20100101 Firefox/133.0", "Linux x86_64");
     expect(linux.target).toBe("linux");
     expect(linux.note).toMatch(/^v[\d.]+ for Linux \(x86_64 AppImage\), \d+ MB\. Make the AppImage executable, then open it\.$/);
     // The hero repeats the steps the FAQ and Under the hood give, so the two must not drift apart.
-    expect(html).toContain("choose More info, then Run anyway.");
+    expect(html).toContain("Check its SHA-256 checksum against the GitHub release before opening it.");
     expect(html).toContain("make the AppImage executable, then open it.");
   });
 

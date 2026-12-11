@@ -4,6 +4,8 @@ import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { realpath } from "node:fs/promises";
 import path from "node:path";
+import { Worker } from "node:worker_threads";
+import { StoreBookmarks } from "./storeBookmarks";
 import { createInterface } from "node:readline";
 import { app, autoUpdater as nativeUpdater, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, powerSaveBlocker, screen, shell, systemPreferences } from "electron";
 import type { IpcMainInvokeEvent, MenuItemConstructorOptions, Rectangle } from "electron";
@@ -48,7 +50,9 @@ let sessionHooksInstalled = false;
 
 let window: BrowserWindow | undefined;
 let opening: Promise<BrowserWindow> | undefined;
-let serverChild: ChildProcess | undefined;
+let serverChild: ChildProcess | Worker | undefined;
+let bookmarks: StoreBookmarks | undefined;
+let skipLegacyImport = false;
 let serverUrl: string | undefined;
 let rendererUrl: string | undefined;
 let shutdown: Promise<void> | undefined;
@@ -58,6 +62,7 @@ let updateCheck: Promise<UpdateState> | undefined;
 let interactiveCheck = false;
 let manualUpdate = false;
 let installing = false;
+const macStorePage = "https://apps.apple.com/app/id6840865350?platform=mac";
 const releasePage = "https://github.com/aryarashid/cloudless/releases";
 
 function publishUpdate(state: UpdateState): UpdateState {
@@ -110,6 +115,10 @@ async function checkGitHubRelease(): Promise<UpdateState> {
 }
 
 function checkForUpdates(quiet = false): Promise<UpdateState> {
+  if (process.mas) {
+    if (!quiet) void shell.openExternal(macStorePage);
+    return Promise.resolve(updateState);
+  }
   if (updateState.status === "downloading" || updateState.status === "ready" || installing) return Promise.resolve(updateState);
   if (!quiet) {
     interactiveCheck = true;
@@ -165,7 +174,7 @@ function recoverAfterInstallFailure(): Promise<void> {
     mayQuit = false;
     shutdown = undefined;
     try {
-      if (!devUrl && (!serverChild || serverChild.exitCode !== null || serverChild.signalCode !== null)) {
+      if (!devUrl && (!serverChild || (!(serverChild instanceof Worker) && (serverChild.exitCode !== null || serverChild.signalCode !== null)))) {
         const nextUrl = await loadBundledServer();
         serverUrl = nextUrl;
         rendererUrl = nextUrl;
@@ -184,7 +193,7 @@ function recoverAfterInstallFailure(): Promise<void> {
 }
 
 async function installUpdate(): Promise<void> {
-  if (!app.isPackaged || installing || updateCheck || shutdown || recoveringInstall) return;
+  if (process.mas || !app.isPackaged || installing || updateCheck || shutdown || recoveringInstall) return;
   if (updateState.status === "available") {
     if (manualUpdate) {
       await shell.openExternal(updateState.releaseUrl ?? releasePage);
@@ -211,6 +220,7 @@ async function installUpdate(): Promise<void> {
 }
 
 function configureUpdater(): void {
+  if (process.mas) return;
   if (!app.isPackaged) return;
   autoUpdater.autoDownload = false;
   autoUpdater.autoInstallOnAppQuit = false;
@@ -338,7 +348,7 @@ function shellPath(): Promise<string | undefined> {
 }
 
 async function loadBundledServer(): Promise<string> {
-  const [preview, terminalPath] = await Promise.all([previewBridge ??= startPreviewBridge(), shellPath()]);
+  const [preview, terminalPath] = await Promise.all([previewBridge ??= startPreviewBridge(), process.mas ? undefined : shellPath()]);
   if (shutdown || mayQuit) throw new Error("Cloudless is shutting down.");
   closePreviewWindow = preview.closeWindow;
   const serverModule = app.isPackaged
@@ -372,19 +382,35 @@ async function loadBundledServer(): Promise<string> {
     ...(app.isPackaged ? { CLOUDLESS_PACKAGED: "1" } : {}),
     ...(apiToken ? { CLOUDLESS_API_TOKEN: apiToken } : {}),
   };
-  // The packaged runtime is Apple Silicon only. Let the engine find its own runtime elsewhere.
-  if (process.platform === "darwin" && process.arch === "arm64" && existsSync(bundledRuntime)) {
+  if (process.mas) {
+    const helpers = path.join(process.resourcesPath, "..", "Helpers");
+    const engine = (name: string, executable: string) => path.join(helpers, name + "-" + process.arch + ".app", "Contents", "MacOS", executable);
+    env.CLOUDLESS_MAC_APP_STORE = "1";
+    env.CLOUDLESS_DATA_DIR = path.join(app.getPath("userData"), "Local AI");
+    if (!skipLegacyImport) env.CLOUDLESS_LEGACY_APPLE_DATA = path.join(app.getPath("appData"), "Cloudless");
+    else delete env.CLOUDLESS_LEGACY_APPLE_DATA;
+    env.CLOUDLESS_LLAMA_SERVER_PATH = engine("llama", "llama-server");
+    env.CLOUDLESS_BUNDLED_WHISPER_CLI = engine("speech", "whisper-cli");
+    env.CLOUDLESS_SD_CLI_PATH = engine("picture", "sd-cli");
+    if (process.arch === "arm64") env.CLOUDLESS_MLX_PYTHON = engine("mlx", "python3.12");
+    // A direct install can run beside the Store app without taking its draft origin.
+    env.CLOUDLESS_PORT = "24318";
+  }
+  // The direct-download bundled runtime is Apple Silicon only. Let the engine find its own runtime elsewhere.
+  if (!process.mas && process.platform === "darwin" && process.arch === "arm64" && existsSync(bundledRuntime)) {
     env.CLOUDLESS_LLAMA_SERVER_PATH = bundledRuntime;
   }
   // With this, the mic button needs nothing installed. A source build without the engine leaves it
   // unset, and dictation looks for whisper-cli on the computer as before.
-  if (existsSync(bundledVoice)) env.CLOUDLESS_BUNDLED_WHISPER_CLI = bundledVoice;
+  if (!process.mas && existsSync(bundledVoice)) env.CLOUDLESS_BUNDLED_WHISPER_CLI = bundledVoice;
   // The Unix process group lets the forced-shutdown path also stop llama-server.
-  const child = spawn(process.execPath, [serverModule], {
-    env, stdio: ["pipe", "pipe", "pipe"], windowsHide: true, detached: process.platform !== "win32",
-  });
+  const child = process.mas
+    ? new Worker(serverModule, { env, stdin: true, stdout: true, stderr: true })
+    : spawn(process.execPath, [serverModule], {
+        env, stdio: ["pipe", "pipe", "pipe"], windowsHide: true, detached: process.platform !== "win32",
+      });
   serverChild = child;
-  child.stdin.on("error", () => {});
+  child.stdin?.on("error", () => {});
   return new Promise((resolve, reject) => {
     const prefix = "CLOUDLESS_SERVER_READY:";
     const lines = createInterface({ input: child.stdout });
@@ -396,6 +422,7 @@ async function loadBundledServer(): Promise<string> {
       process.stderr.write(data);
     });
     lines.on("line", (line) => {
+      if (process.mas && !ready && line === "CLOUDLESS_IMPORT_PROGRESS") timeout.refresh();
       if (!ready && line.startsWith(prefix)) {
         const url = line.slice(prefix.length).trim();
         if (!/^http:\/\/127\.0\.0\.1:\d+$/.test(url)) {
@@ -414,7 +441,7 @@ async function loadBundledServer(): Promise<string> {
       clearTimeout(timeout);
       reject(error);
     });
-    child.once("close", (code, signal) => {
+    const closed = (code: number | null, signal: NodeJS.Signals | null) => {
       clearTimeout(timeout);
       lines.close();
       if (serverChild === child) serverChild = undefined;
@@ -424,7 +451,9 @@ async function loadBundledServer(): Promise<string> {
       const error = new Error(failure.message);
       if (!ready) reject(error);
       else if (!shutdown && !mayQuit) void fatal(error, failure.title);
-    });
+    };
+    if (child instanceof Worker) child.once("exit", code => closed(code, null));
+    else child.once("close", closed);
   });
 }
 
@@ -434,6 +463,14 @@ async function stopServer(): Promise<void> {
   closePreviewWindow = undefined;
   if (bridge) await bridge.then(b => b.close(), () => {});
   const child = serverChild;
+  if (child instanceof Worker) {
+    await new Promise<void>(resolve => {
+      const deadline = setTimeout(() => { void child.terminate(); }, 8_000);
+      child.once("exit", () => { clearTimeout(deadline); resolve(); });
+      child.stdin?.end();
+    });
+    return;
+  }
   if (!child || child.exitCode !== null || child.signalCode !== null) return Promise.resolve();
   return new Promise((resolve) => {
     const termDelayMs = process.platform === "win32" ? 4_000 : 750;
@@ -533,18 +570,27 @@ function installIpc(): void {
   });
   ipcMain.handle("cloudless:pick-folder", async (event, options: unknown) => {
     authorized(event);
-    const result = await dialog.showOpenDialog(window!, folderDialogOptions(options, app.getPath("home")));
+    const result = await dialog.showOpenDialog(window!, { ...folderDialogOptions(options, app.getPath("home")), ...(process.mas ? { securityScopedBookmarks: true } : {}) });
+    if (!result.canceled && bookmarks && result.filePaths[0]) {
+      if (!result.bookmarks?.[0]) throw new Error("macOS did not grant access to this folder. Choose it again.");
+      bookmarks.grant(result.filePaths[0], result.bookmarks[0], true);
+    }
     return result.canceled ? null : result.filePaths[0] ?? null;
   });
   ipcMain.handle("cloudless:pick-model-file", async (event) => {
     authorized(event);
     const result = await dialog.showOpenDialog(window!, {
       title: "Choose a model file",
+      ...(process.mas ? { securityScopedBookmarks: true } : {}),
       buttonLabel: "Choose",
       defaultPath: app.getPath("downloads"),
       properties: ["openFile"],
       filters: [{ name: "Model files", extensions: ["gguf", "safetensors"] }],
     });
+    if (!result.canceled && bookmarks && result.filePaths[0]) {
+      if (!result.bookmarks?.[0]) throw new Error("macOS did not grant access to this model. Choose it again.");
+      bookmarks.grant(result.filePaths[0], result.bookmarks[0], false);
+    }
     return result.canceled ? null : result.filePaths[0] ?? null;
   });
   ipcMain.handle("cloudless:set-keep-awake", (event, active: unknown) => {
@@ -777,13 +823,29 @@ async function fatal(error: unknown, title = "Cloudless could not start"): Promi
 }
 
 async function launch(): Promise<void> {
+  if (process.mas) {
+    bookmarks = new StoreBookmarks(path.join(app.getPath("userData"), "folder-bookmarks.json"),
+      bookmark => app.startAccessingSecurityScopedResource(bookmark) as () => void);
+  }
   installIpc();
   configureUpdater();
   if (devUrl) {
     serverUrl = process.env.CLOUDLESS_DEV_SERVER_URL ?? "http://127.0.0.1:4317";
     rendererUrl = devUrl;
   } else {
-    serverUrl = await loadBundledServer();
+    try {
+      serverUrl = await loadBundledServer();
+    } catch (error) {
+      if (!process.mas || !(error instanceof Error) || !error.message.includes("Could not import the earlier Cloudless chats")) throw error;
+      const answer = await dialog.showMessageBox({
+        type: "warning", message: "Cloudless could not import your earlier chats.",
+        detail: "Your original chats and pictures are still in Application Support/Cloudless. Quit to recover them and retry, or open a new desktop library.",
+        buttons: ["Quit and retry later", "Open a new library"], defaultId: 0, cancelId: 0,
+      });
+      if (answer.response === 0) { app.quit(); return; }
+      skipLegacyImport = true;
+      serverUrl = await loadBundledServer();
+    }
     rendererUrl = serverUrl;
   }
 
@@ -798,7 +860,7 @@ async function launch(): Promise<void> {
   setMenu();
   await showWindow();
   void noticeDatabaseRecovery();
-  if (app.isPackaged) {
+  if (app.isPackaged && !process.mas) {
     setTimeout(() => {
       if (!shutdown && updateState.status === "idle") void checkForUpdates(true);
     }, 15_000).unref();
@@ -825,9 +887,11 @@ if (!app.requestSingleInstanceLock()) {
   });
   app.on("will-quit", () => {
     keepAwake.release();
-    serverChild?.kill("SIGTERM");
+    bookmarks?.close();
+    if (serverChild instanceof Worker) void serverChild.terminate();
+    else serverChild?.kill("SIGTERM");
   });
   // Started before the app is ready, so the lookup rarely holds up the window.
-  if (!devUrl) void shellPath();
+  if (!devUrl && !process.mas) void shellPath();
   void app.whenReady().then(launch).catch(fatal);
 }

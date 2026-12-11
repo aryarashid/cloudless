@@ -35,8 +35,8 @@
       "@id": "https://becloudless.app/#software",
       "name": "Cloudless",
       "url": "https://becloudless.app/",
-      "mainEntityOfPage": {"@type": "WebPage", "@id": "https://becloudless.app/#webpage", "url": "https://becloudless.app/", "isPartOf": {"@id": "https://becloudless.app/#website"}, "dateModified": "2026-12-10"},
-      "dateModified": "2026-12-10",
+      "mainEntityOfPage": {"@type": "WebPage", "@id": "https://becloudless.app/#webpage", "url": "https://becloudless.app/", "isPartOf": {"@id": "https://becloudless.app/#website"}, "dateModified": "2026-12-11"},
+      "dateModified": "2026-12-11",
       "description": "Run private, open-weight AI models offline on desktop and phone. Free and MIT-licensed, no account, no telemetry. For Mac, Windows, Linux, Android, and iOS.",
       "keywords": "local AI, offline AI, private AI, open-weight models, llama.cpp, MLX, GGUF, desktop AI assistant",
       "inLanguage": "en",
@@ -113,7 +113,7 @@
           "name": "Can Cloudless make pictures offline on my computer and phone?",
           "acceptedAnswer": {
             "@type": "Answer",
-            "text": "Yes. On supported Mac, Windows, and Linux computers, Cloudless generates pictures locally with stable-diffusion.cpp. On phones, Android ships Pocket Studio with stable-diffusion.cpp and SDXS-512 on 6 GB+ ARMv8.2 phones (available now via direct signed APK download on GitHub Releases and on Google Play Internal; currently in Google Play review), and iPhone and iPad use Apple Image Playground on Apple Intelligence devices (iOS 18.4+; v1.0.2 is live on the App Store)."
+            "text": "Yes. On supported Mac, Windows, and Linux computers, Cloudless generates pictures locally with stable-diffusion.cpp. On phones, Android ships Pocket Studio with stable-diffusion.cpp and SDXS-512 on 6 GB+ ARMv8.2 phones (available now via direct signed APK download on GitHub Releases), and iPhone and iPad use Apple Image Playground on Apple Intelligence devices (iOS 18.4+; v1.0.3 is live on the App Store)."
           }
         },
         {
@@ -121,7 +121,7 @@
           "name": "Is it safe to install?",
           "acceptedAnswer": {
             "@type": "Answer",
-            "text": "The Mac app is signed and checked by Apple, and the Android app is signed. The Windows app is not signed yet, so Windows may warn you: choose More info, then Run anyway. The chat and picture model files Cloudless downloads are checked against a known fingerprint before they load. Optional Apple MLX copies are pinned to a fixed version instead. Under the hood shows how to check a download yourself."
+            "text": "The Mac app is signed and checked by Apple, and the Android app is signed. The Windows installer is unsigned and may trigger a SmartScreen warning. Check its SHA-256 checksum against the GitHub release before opening it. The chat and picture model files Cloudless downloads are checked against a known fingerprint before they load. Optional Apple MLX copies are pinned to a fixed version instead. Under the hood shows how to check a download yourself."
           }
         },
         {
@@ -164,7 +164,7 @@
       "publisher": {"@type": "Organization", "name": "Rubix Labs, Inc.", "url": "https://rubixlabs.org", "logo": "https://becloudless.app/icon-512.png"},
       "applicationCategory": "UtilitiesApplication",
       "applicationSubCategory": "Local AI Assistant",
-      "softwareVersion": "1.0.2",
+      "softwareVersion": "1.0.3",
       "operatingSystem": "iOS 17 or later",
       "softwareRequirements": "iOS 17 or later on iPhone or iPad",
       "downloadUrl": "https://apps.apple.com/app/id6840865350?pt=127784283&ct=site-home-schema&mt=8",
@@ -215,14 +215,14 @@
       // The hero note under the button says what happens after the click. Windows installers are unsigned and Linux AppImages
       // need marking as executable, so those two carry the step that would otherwise stop the install (see the FAQ).
       var targets = {
-        android: { label: "Download for Android", asset: "android", detail: "Android 10+ (ARM64)", tail: "Local chat, charts, and Pocket Studio pictures on your phone." },
-        ios: { label: "Get it on the App Store", jump: true, detail: "iPhone & iPad, iOS 17 or later", note: "Free on the App Store (v1.0.2): local chat, charts, and on-device pictures with Image Playground on Apple Intelligence devices (iOS 18.4+)." },
+        android: { label: "Download for Android", asset: "android", detail: "Android 10+ (ARM64)", tail: "First chat model: about 508 MiB or 1.19 GiB. Download it once, then chat offline." },
+        ios: { label: "Get it on the App Store", jump: true, detail: "iPhone & iPad, iOS 17 or later", note: "Free on the App Store (v1.0.3). First chat model: about 508 MiB or 1.19 GiB. Download it once, then chat offline." },
         mobile: { label: "Download " + releaseTag, jump: true, detail: "Mac, Windows, Linux, and Android" },
         mac: { label: "Download for Apple Silicon", asset: "mac-arm64", detail: "Apple Silicon (macOS 13.3+)", trust: "Signed and checked by Apple." },
         "mac-arm64": { label: "Download for Apple Silicon", asset: "mac-arm64", detail: "Apple Silicon (macOS 13.3+)", trust: "Signed and checked by Apple." },
         "mac-x64": { label: "Download for Intel Mac", asset: "mac-x64", detail: "Intel Macs (macOS 13.3+)", trust: "Signed and checked by Apple." },
         "mac-any": { label: "Download for Apple Silicon", asset: "mac-arm64", alt: "mac-x64", detail: "Apple Silicon (macOS 13.3+)", trust: "Signed and checked by Apple." },
-        win: { label: "Download for Windows", asset: "win", detail: "Windows 10 or 11 (64-bit)", tail: "Not signed yet: if Windows says it protected your PC, choose More info, then Run anyway." },
+        win: { label: "Download for Windows", asset: "win", detail: "Windows 10 or 11 (64-bit)", tail: "Unsigned installer. Check the SHA-256 checksum before opening it." },
         linux: { label: "Download for Linux", asset: "linux", detail: "Linux (x86_64 AppImage)", tail: "Make the AppImage executable, then open it." },
         "linux-arm": { label: "Linux downloads", jump: true, note: "No Linux ARM64 build yet. It builds from source." },
         desktop: { label: "Download " + releaseTag, jump: true, detail: "Mac, Windows, Linux, and Android" }
@@ -361,7 +361,7 @@
         <p class="hero-lead i-4">
           Runs
           <span class="ticker" aria-hidden="true"><span class="ticker-track"><span>Qwen 4</span><span>Gemma 4</span><span>Nemotron 3.5</span><span>gpt-oss</span><span>Muse Glimmer</span><span>MiniCPM5</span><span>Qwen 4</span></span></span><span class="sr-only">open models like Qwen, Gemma, Nemotron, gpt-oss, Muse and MiniCPM</span>
-          on your own computer and phone.<br class="br-wide"> No account. No subscription. No tracking.
+          on your computer. Run Qwen 3.5 and Gemma 4 on your phone.<br class="br-wide"> No account. No subscription. No tracking.
         </p>
         <div class="hero-actions i-5">
           <a class="pill pill--primary pill--lg" data-download="hero" data-ios-href="https://apps.apple.com/app/id6840865350?pt=127784283&amp;ct=site-home-hero&amp;mt=8" href="#releases">
@@ -785,13 +785,13 @@
               </tr>
               <tr>
                 <th scope="row">Android <span class="arch">ARM64</span></th>
-                <td class="req">Android 10 or later, 4 GB+ memory (6 GB+ for Pocket Studio pictures). v2.7.16 with Pocket Studio is available now via direct signed APK download below; v2.7.10 is on <span class="nowrap">Google Play</span> Internal (in <span class="nowrap">Google Play</span> review).</td>
+                <td class="req">Android 10 or later, 4 GB+ memory (6 GB+ for Pocket Studio pictures). v2.7.16 with Pocket Studio is available now via direct signed APK download below.</td>
                 <td class="sign"><svg class="sign-dot sign-dot--yes" width="10" height="10" aria-hidden="true"><use href="#i-signed"/></svg>Signed</td>
                 <td class="file"><a class="dl platform-link" data-platform="android" href="https://github.com/aryarashid/cloudless/releases/download/v2.7.16/Cloudless-2.7.16-android-arm64.apk"><svg class="ic" aria-hidden="true"><use href="#i-download"/></svg><span class="dl-label">Download .apk (96 MB)</span><span class="sr-only"> for Android</span></a></td>
               </tr>
               <tr>
                 <th scope="row">iPhone &amp; iPad</th>
-                <td class="req">iOS 17 or later. v1.0.2 is free on the App Store, with Image Playground pictures on Apple Intelligence devices (iOS 18.4+). <a href="https://github.com/aryarashid/cloudless/tree/main/apps/ios">View the source<span class="sr-only"> for iPhone and iPad on GitHub</span></a>.</td>
+                <td class="req">iOS 17 or later. v1.0.3 is free on the App Store, with Image Playground pictures on Apple Intelligence devices (iOS 18.4+). <a href="https://github.com/aryarashid/cloudless/tree/main/apps/ios">View the source<span class="sr-only"> for iPhone and iPad on GitHub</span></a>.</td>
                 <td class="sign"><svg class="sign-dot sign-dot--yes" width="10" height="10" aria-hidden="true"><use href="#i-signed"/></svg>Signed</td>
                 <td class="file"><a class="dl" href="https://apps.apple.com/app/id6840865350?pt=127784283&amp;ct=site-home-releases-ios&amp;mt=8"><svg class="ic" aria-hidden="true"><use href="#i-arrow"/></svg><span class="dl-label">Get it on the App Store</span><span class="sr-only"> for iPhone and iPad</span></a></td>
               </tr>
@@ -804,23 +804,23 @@
         </div>
         <div class="phones" aria-labelledby="phones-title">
           <h3 id="phones-title" class="phones-title">On your phone: local chat, charts, and on-device pictures</h3>
-          <p class="aside">The phone apps are separate and smaller, built for private chat, charts, and optional web search with four open-weight models on device. Both also make pictures on device, using the same plain-language requests as desktop.</p>
+          <p class="aside">The phone apps are separate and smaller, built for private chat, charts, and optional web search with four open-weight models on device. Both also make pictures on device. The first chat model download is about 508 MiB for Qwen 3.5 Mini or 1.19 GiB for Qwen 3.5 Swift. <a href="/guides/offline-phone.html">Set up offline phone chat</a>.</p>
           <div class="phone-cards">
             <article class="phone-card">
               <div class="phone-head">
                 <h4>iPhone &amp; iPad</h4>
-                <span class="phone-badge">v1.0.2 · On the App Store</span>
+                <span class="phone-badge">v1.0.3 · On the App Store</span>
               </div>
               <p><strong>Apple Image Playground</strong> draws pictures directly on iPhones and iPads with Apple Intelligence (iOS 18.4+), with nothing extra to download and nothing leaving your device. Local chat and charts run on iOS 17 or later via Apple Metal.</p>
-              <p class="phone-status">v1.0.2 is live on the App Store, with Image Playground on Apple Intelligence devices (iOS 18.4+).</p>
+              <p class="phone-status">v1.0.3 is live on the App Store, with Image Playground on Apple Intelligence devices (iOS 18.4+).</p>
             </article>
             <article class="phone-card">
               <div class="phone-head">
                 <h4>Android</h4>
-                <span class="phone-badge">v2.7.16 APK · In Play review</span>
+                <span class="phone-badge">v2.7.16 · Signed APK</span>
               </div>
               <p><strong>Pocket Studio</strong> ships a pinned <code>stable-diffusion.cpp</code> engine inside the app and downloads the one-step SDXS-512 model (~651 MB, SHA-256 verified) on your first picture request. Draws 512 × 512 pictures locally on phones with 6 GB+ memory and ARMv8.2 support.</p>
-              <p class="phone-status">v2.7.16 with Pocket Studio is available now via direct signed APK download on GitHub; v2.7.10 is on Google Play Internal (in Google Play review).</p>
+              <p class="phone-status">v2.7.16 with Pocket Studio is available now via direct signed APK download on GitHub.</p>
             </article>
           </div>
           <p class="aside">Phone apps do not include local folder projects, photo reading, or voice dictation, and chats do not sync across devices.</p>
@@ -843,11 +843,11 @@
         </details>
         <details class="more">
           <summary><span>Can Cloudless make pictures offline on my computer and phone?</span></summary>
-          <p class="faq-answer">Yes. On supported Mac, Windows, and Linux computers, Cloudless generates pictures locally with <code>stable-diffusion.cpp</code>. On phones, Android ships Pocket Studio with <code>stable-diffusion.cpp</code> and SDXS-512 on 6 GB+ ARMv8.2 phones (available now via direct signed APK download on GitHub Releases and on Google Play Internal; currently in Google Play review), and iPhone and iPad use Apple Image Playground on Apple Intelligence devices (iOS 18.4+; v1.0.2 is live on the App Store).</p>
+          <p class="faq-answer">Yes. On supported Mac, Windows, and Linux computers, Cloudless generates pictures locally with <code>stable-diffusion.cpp</code>. On phones, Android ships Pocket Studio with <code>stable-diffusion.cpp</code> and SDXS-512 on 6 GB+ ARMv8.2 phones (available now via direct signed APK download on GitHub Releases), and iPhone and iPad use Apple Image Playground on Apple Intelligence devices (iOS 18.4+; v1.0.3 is live on the App Store).</p>
         </details>
         <details class="more">
           <summary><span>Is it safe to install?</span></summary>
-          <p class="faq-answer">The Mac app is signed and checked by Apple, and the Android app is signed. The Windows app is not signed yet, so Windows may warn you: choose More info, then Run anyway. The chat and picture model files Cloudless downloads are checked against a known fingerprint before they load. Optional Apple MLX copies are pinned to a fixed version instead. <a href="#details">Under the hood</a> shows how to check a download yourself.</p>
+          <p class="faq-answer">The Mac app is signed and checked by Apple, and the Android app is signed. The Windows installer is unsigned and may trigger a SmartScreen warning. Check its SHA-256 checksum against the GitHub release before opening it. The chat and picture model files Cloudless downloads are checked against a known fingerprint before they load. Optional Apple MLX copies are pinned to a fixed version instead. <a href="#details">Under the hood</a> shows how to check a download yourself.</p>
         </details>
         <details class="more">
           <summary><span>Where are my chats kept?</span></summary>
@@ -1006,7 +1006,7 @@
               </div>
               <div>
                 <dt>Pictures</dt>
-                <dd>Cloudless makes pictures on your computer with <span class="nowrap">stable-diffusion.cpp</span> on supported systems. If the engine or model is missing, the first request downloads it. Engine downloads resume after drops, and every waiting picture request receives live install progress. On Apple silicon, Auto tries Z-Image Studio Plus at 24 GB of memory or more, then Z-Image Studio at 16 GB or more, subject to disk space, then Swift Studio (SD-Turbo). On other supported systems, Auto uses Swift Studio. Model files are about 8.76 GiB, 6.24 GiB, and 4.86 GiB respectively, plus any engine download. More choices are available in <span class="nowrap">Settings &gt; Models</span>. The automatic engine download has no Intel Mac build. On phones, Android (direct signed APK on GitHub Releases and Google Play Internal; currently in Google Play review) bundles <span class="nowrap">stable-diffusion.cpp</span> and downloads Pocket Studio (SDXS-512 DreamShaper, ~651 MB, <span class="nowrap">SHA-256</span> checked, CreativeML <span class="nowrap">OpenRAIL++-M</span> license) on the first picture request on 6 GB+ ARMv8.2 phones; iPhone and iPad (v1.0.2, live on the App Store) use Apple Image Playground on Apple Intelligence devices (iOS 18.4+) with nothing extra to download. Z-Image-Turbo is from Alibaba Tongyi-MAI. SD-Turbo and SDXL-Turbo: Powered by Stability AI. To add a supported custom picture model, open <strong>Settings &gt; Models &gt; Add your own model</strong>. Cloudless reuses matching files and shows the size of any missing components before you download them. Choose your added model under <strong>Pictures</strong>.</dd>
+                <dd>Cloudless makes pictures on your computer with <span class="nowrap">stable-diffusion.cpp</span> on supported systems. If the engine or model is missing, the first request downloads it. Engine downloads resume after drops, and every waiting picture request receives live install progress. On Apple silicon, Auto tries Z-Image Studio Plus at 24 GB of memory or more, then Z-Image Studio at 16 GB or more, subject to disk space, then Swift Studio (SD-Turbo). On other supported systems, Auto uses Swift Studio. Model files are about 8.76 GiB, 6.24 GiB, and 4.86 GiB respectively, plus any engine download. More choices are available in <span class="nowrap">Settings &gt; Models</span>. The automatic engine download has no Intel Mac build. On phones, Android (direct signed APK on GitHub Releases) bundles <span class="nowrap">stable-diffusion.cpp</span> and downloads Pocket Studio (SDXS-512 DreamShaper, ~651 MB, <span class="nowrap">SHA-256</span> checked, CreativeML <span class="nowrap">OpenRAIL++-M</span> license) on the first picture request on 6 GB+ ARMv8.2 phones; iPhone and iPad (v1.0.3, live on the App Store) use Apple Image Playground on Apple Intelligence devices (iOS 18.4+) with nothing extra to download. Z-Image-Turbo is from Alibaba Tongyi-MAI. SD-Turbo and SDXL-Turbo: Powered by Stability AI. To add a supported custom picture model, open <strong>Settings &gt; Models &gt; Add your own model</strong>. Cloudless reuses matching files and shows the size of any missing components before you download them. Choose your added model under <strong>Pictures</strong>.</dd>
               </div>
             </dl>
           </details>
@@ -1045,7 +1045,7 @@
                 <div class="cmd"><pre><code>shasum -a 256 <span class="nowrap">--ignore-missing</span> -c SHA256SUMS.txt</code></pre><button class="copy" type="button" hidden><svg class="ic icon-copy" aria-hidden="true"><use href="#i-copy"/></svg><svg class="ic icon-done" aria-hidden="true"><use href="#i-check"/></svg><span class="copy-label">Copy</span></button></div>
               </div>
               <div class="verify-step">
-                <p>Windows installers are not <span class="nowrap">code-signed</span> yet. If SmartScreen says "Windows protected your PC", choose More info, then Run anyway. To check the file first, run this in PowerShell in your downloads folder and compare the result with the .exe line in SHA256SUMS.txt. Letter case does not matter.</p>
+                <p>Windows installers are not <span class="nowrap">code-signed</span> yet. Windows may show a SmartScreen warning. Run this in PowerShell in your downloads folder and compare the result with the .exe line in the release’s SHA256SUMS.txt before opening the installer. Letter case does not matter.</p>
                 <div class="cmd"><pre><code><span class="nowrap">Get-FileHash</span> <span class="nowrap">.\Cloudless-*-win-x64.exe</span> <span class="nowrap">-Algorithm</span> SHA256</code></pre><button class="copy" type="button" hidden><svg class="ic icon-copy" aria-hidden="true"><use href="#i-copy"/></svg><svg class="ic icon-done" aria-hidden="true"><use href="#i-check"/></svg><span class="copy-label">Copy</span></button></div>
               </div>
               <div class="verify-step">
@@ -1097,6 +1097,9 @@
         <li><a href="#privacy">Privacy</a></li>
         <li><a href="#releases">Downloads</a></li>
         <li><a href="#details">Under the hood</a></li>
+        <li><a href="/guides/local-projects.html">Work in a local folder</a></li>
+        <li><a href="/guides/private-documents.html">Read a private document</a></li>
+        <li><a href="/guides/offline-phone.html">Chat offline on your phone</a></li>
       </ul>
       <ul>
         <li><a href="https://github.com/aryarashid/cloudless">Source on GitHub</a></li>

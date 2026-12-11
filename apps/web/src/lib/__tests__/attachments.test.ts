@@ -87,6 +87,20 @@ describe("code files with generic or misleading MIME types", () => {
     expect(result.attachments[0]?.content).toBe(content);
   });
 
+  it("offers OCR for textless PDFs and attaches recognized page references only after the user chooses it", async () => {
+    const file = new File(["scan"], "notes.pdf", { type: "application/pdf" });
+    const extract = vi.fn(async () => { throw new Error("This PDF has no extractable text (it may be a scanned image)."); });
+    const offerScan = vi.fn();
+    const scanPdf = vi.fn(async () => "[Page 1]\nFirst.\n\n[Page 2]\nSecond.");
+    const first = await readAttachments([file], [], { extract, offerScan });
+    expect(first.attachments).toEqual([]);
+    expect(offerScan).toHaveBeenCalledWith(file);
+    expect(scanPdf).not.toHaveBeenCalled();
+    const second = await readAttachments([file], [], { extract, scanPdf });
+    expect(second.attachments[0]).toMatchObject({ name: file.name, kind: "document", content: "[Page 1]\nFirst.\n\n[Page 2]\nSecond." });
+    expect(extract).toHaveBeenCalledTimes(1);
+  });
+
   it("still rejects actual binary data renamed as a supported code file", async () => {
     const result = await readAttachments([
       new File([new Uint8Array([0, 1, 2, 3])], "index.ts", { type: "video/mp2t" }),

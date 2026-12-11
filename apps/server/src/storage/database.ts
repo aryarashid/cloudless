@@ -1045,15 +1045,15 @@ export class CloudlessDatabase {
     return conversation ? this.describe(conversation) : undefined;
   }
 
-  createConversation(modelId: string, title = "New chat"): Conversation {
+  createConversation(modelId: string, title = "New chat", original?: Pick<Conversation, "id" | "createdAt" | "updatedAt">): Conversation {
     const now = Date.now();
     const conversation: StoredConversation = {
-      id: randomUUID(), title, modelId, createdAt: now, updatedAt: now, pinned: false, workspacePath: null,
+      id: original?.id ?? randomUUID(), title, modelId, createdAt: original?.createdAt ?? now, updatedAt: original?.updatedAt ?? now, pinned: false, workspacePath: null,
       ignoreInstructionFile: false,
     };
     if (this.sqlite) {
       this.sqlite.prepare("INSERT INTO conversations (id, title, modelId, createdAt, updatedAt, pinned) VALUES (?, ?, ?, ?, ?, 0)")
-        .run(conversation.id, title, modelId, now, now);
+        .run(conversation.id, title, modelId, conversation.createdAt, conversation.updatedAt);
     } else {
       this.writeJson({ ...this.state, conversations: [...this.state.conversations, conversation] });
     }
@@ -1623,7 +1623,7 @@ export class CloudlessDatabase {
     return this.jsonPosition(conversationId, messageId) !== -1;
   }
 
-  addMessage(input: NewMessage, options: { clientMessageId?: string } = {}): ChatMessage {
+  addMessage(input: NewMessage, options: { clientMessageId?: string; conversationUpdatedAt?: number } = {}): ChatMessage {
     const clientMessageId = options.clientMessageId ?? null;
     const message: ChatMessage = {
       id: input.id ?? randomUUID(), conversationId: input.conversationId, role: input.role,
@@ -1635,7 +1635,7 @@ export class CloudlessDatabase {
       createdAt: input.createdAt ?? Date.now(), tokensPerSecond: input.tokensPerSecond ?? null,
       aborted: input.aborted ?? false,
     };
-    const now = Date.now();
+    const now = options.conversationUpdatedAt ?? Date.now();
     // A chat is ordered by time. When the computer's clock moves back, a new message would sort
     // above the older ones, and editing it would delete them. It is never older than the chat's newest.
     const notBefore = (newest: number | null | undefined) => {
@@ -2160,6 +2160,12 @@ export class CloudlessDatabase {
       ...this.state,
       commandGrants: [...others.filter((grant) => !evict.has(grant)), { folderKey, commandHash: hash, createdAt: now }],
     });
+  }
+
+  commandGrantCount(folderKey: string): number {
+    if (!this.sqlite) return this.state.commandGrants.filter((grant) => grant.folderKey === folderKey).length;
+    const row = this.sqlite.prepare("SELECT COUNT(*) AS total FROM command_grants WHERE folder_key = ?").get(folderKey) as { total: number };
+    return row.total;
   }
 
   /** Forgets the grants for one folder, or for every folder when no key is given. */

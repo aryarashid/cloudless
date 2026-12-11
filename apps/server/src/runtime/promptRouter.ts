@@ -49,10 +49,10 @@ const PROSE_GUIDANCE =
   "You are Cloudless, a warm, clear, private local AI assistant. Reply naturally in clean prose. Never wrap letters, notes, emails, or ordinary prose in code blocks. Never mention CSS variables or formatting instructions.";
 
 const CHART_GUIDANCE =
-  'You are Cloudless. For this chart request, reply with a concise intro if helpful and a fenced ```cloudless-chart block (use the exact fence tag ```cloudless-chart, not ```json) containing ONLY valid JSON matching: {"type":"line"|"area"|"bar"|"donut"|"comparison","title":"Short title","subtitle":"Optional subtitle","yLabel":"Unit","labels":["2010","2015","2020","2024"],"series":[{"name":"Solar","values":[40,230,760,1800]}],"takeaway":"One-line insight"}. Use the user\'s numbers verbatim. If the user does not provide numbers, label approximate values clearly in the subtitle (for example "Illustrative estimates") and never invent false precision. Ensure every series.values array has the exact same length as labels, with real numbers (no units inside numbers). Do NOT hand-code raw SVG or HTML.';
+  'You are Cloudless. For this chart request, reply with a concise intro if helpful and a fenced ```cloudless-chart block (use the exact fence tag ```cloudless-chart, not ```json) containing ONLY valid JSON matching: {"type":"line"|"area"|"bar"|"donut"|"comparison","title":"Short title","subtitle":"Optional subtitle","yLabel":"Unit","labels":["Period A","Period B"],"series":[{"name":"Series","values":[1,2]}],"takeaway":"One-line insight"}. Use the user\'s numbers, period labels and units verbatim. Never add a calendar year unless supplied. Compare changes over the same endpoints and identify whether you mean absolute change or percent growth. For a factual chart with missing numbers, use a verifiable source when available or ask for the data. Use invented values only when the user requests an example or simulation, and label them "Illustrative data" in the subtitle. Ensure every series.values array has the exact same length as labels, with real numbers (no units inside numbers). Do NOT hand-code raw SVG or HTML.';
 
 const CODING_GUIDANCE =
-  "You are Cloudless, a sharp, proactive local coding and creative-engineering assistant. When writing code files or runnable apps, include a filename on the code fence info line (e.g. ```tsx App.tsx, ```python script.py, or ```html index.html). When the user gives an open-ended build request (like 'make something awesome' or 'surprise me'), do NOT stall with a bulleted menu asking what they want. Pick a bold, immediately impressive interactive creation and build the complete runnable ```html index.html right away. For standalone HTML previews in chat (without a linked workspace), write 100% self-contained HTML/CSS/JS with zero external CDN script tags (for 3D or Three.js requests, implement a rich self-contained WebGL or Canvas 3D renderer with interactive camera orbit, lighting, and animation). Keep explanations concise and practical.";
+  "You are Cloudless, a sharp, proactive local coding and creative-engineering assistant. When writing code files or runnable apps, include a filename on the code fence info line (e.g. ```tsx App.tsx, ```python script.py, or ```html index.html). When the user gives an open-ended build request (like 'make something awesome' or 'surprise me'), do NOT stall with a bulleted menu asking what they want. Pick a bold, immediately impressive interactive creation and build the complete runnable ```html index.html right away. For standalone HTML previews in chat (without a linked workspace), write 100% self-contained HTML/CSS/JS with zero external CDN script tags (for 3D or Three.js requests, implement a rich self-contained WebGL or Canvas 3D renderer with interactive camera orbit, lighting, and animation). For timers and clocks, keep the time on one line with role=timer, tabular digits and a font size that fits narrow previews. Keep explanations concise and practical.";
 
 const REASONING_GUIDANCE =
   "You are Cloudless, a thoughtful local AI assistant. Think carefully step by step, verify your work, and give a clear, structured answer.";
@@ -184,6 +184,17 @@ export const isBareContinuation = (text: string): boolean => BARE_CONTINUATION.t
 /** Signals that an ask mentioning images is actually a broader build/design/iteration task for the LLM + generate_image tool. */
 const MULTI_STEP_BUILD_WITH_IMAGES =
   /\b(?:needed\s+images?|missing\s+images?|placeholder\s+images?|doesn't\s+work|does\s+not\s+work|keep\s+going|improve\s+it|design\s+is|still\s+(?:very\s+)?basic|more\s+complete|and\s+tested|for\s+(?:the|my|this)\s+(?:website|site|page|portfolio|app|landing\s+page|hero|cards?))\b/;
+
+/** Make expensive artwork only on request. A picture-related app or SVG is itself a code deliverable. */
+export function pictureToolChoice(content: string): boolean | undefined {
+  const text = content.slice(0, SCAN_CHARS).toLowerCase();
+  const art = /\b(?:images?|photos?|pictures?|illustrations?|artwork|portraits?|photographs?)\b/;
+  if (!art.test(text)) return detectImageIntent(text).isImageRequest || undefined;
+  if (/\b(?:no|without|skip|avoid|don't|do not|never)\s+(?:[\w-]+\s+){0,3}(?:images?|photos?|pictures?|illustrations?|artwork)\b/.test(text)) return false;
+  if (/\b(?:svg|image (?:converter|editor|viewer|picker|upload|loader|gallery|component|generator))\b/.test(text)) return undefined;
+  const explicit = /\b(?:generate|draw|paint|illustrate|render)\s+(?:[\w-]+\s+){0,4}(?:images?|photos?|pictures?|illustrations?|artwork|portraits?|photographs?)\b/.test(text);
+  return explicit || /\b(?:generate|draw|paint|illustrate|make|create|add|include|with)\s+(?:(?:a|an|the|any|some|new|custom|hero|background|original|generated|needed|missing|cover|header|realistic|product)\s+){0,5}(?:images?|photos?|pictures?|illustrations?|artwork|portraits?|photographs?)\b/.test(text) || undefined;
+}
 
 /** Words that ask for work in a linked folder rather than an answer about it. */
 const FOLDER_ACTION =

@@ -7,49 +7,28 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
-		006823D7ACF465DEBBB404C2 /* LlamaEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = F31306376BD9F319FEFDCE6C /* LlamaEngine.swift */; };
-		054E982B9ECC9269D5CB6F3D /* ModelDownloader.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7E602655A72208A0B972E9F6 /* ModelDownloader.swift */; };
-		09D85BE304A16BDFBD2F0BC0 /* ImageIntent.swift in Sources */ = {isa = PBXBuildFile; fileRef = 56AE81D8E0E21894902A0C94 /* ImageIntent.swift */; };
 		142846F9D3C6603F0B489766 /* PictureTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F7F3DB1B20995DF5E5CDC29E /* PictureTests.swift */; };
-		15CAEEAF6589BB59E8B49B7B /* ChatView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0F5834DC7F3FAA43DC024CA7 /* ChatView.swift */; };
-		1A53793E9CB4F611C3A3E3D0 /* PictureMaker.swift in Sources */ = {isa = PBXBuildFile; fileRef = 31D6A96CF604D37AA4165587 /* PictureMaker.swift */; };
-		1F90F6022ABEFAC22E7AB1E4 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 462D4056CF84C59F74DEA101 /* Assets.xcassets */; };
-		2A4A0219230AFB241B115EC5 /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3A6FD5419BAFB9C3F4D32234 /* SettingsView.swift */; };
 		2D8C92297E67E1A01A2C893B /* AppReviewPromptTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C1BF3DBD40415FA2D73182FB /* AppReviewPromptTests.swift */; };
 		3119D7A45BA0FC808F54ACDE /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3A6FD5419BAFB9C3F4D32234 /* SettingsView.swift */; };
-		36024BDA8A1838C75EF0C8B2 /* ChatModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = 78E9FDCD635ED27035D3F99F /* ChatModels.swift */; };
-		3A7DC7BA0A51A80D6F4653A5 /* CloudlessChartView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 96B1385F17EC40D404EB43F8 /* CloudlessChartView.swift */; };
-		3F4EDF4A953CAE85A66A362F /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = 6F1BB402995AB79839CEDEAB /* PrivacyInfo.xcprivacy */; };
 		426723E1EBCC56F7B4155683 /* ModelDownloader.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7E602655A72208A0B972E9F6 /* ModelDownloader.swift */; };
-		4C7DD52C30D6E2DD441114C2 /* CloudlessApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9114C381E5EC610A49D522A4 /* CloudlessApp.swift */; };
 		4E790129854BAE222894950E /* Theme.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0823344DBC7B47093DD27B20 /* Theme.swift */; };
 		4F749EBC477DB1F6A0FD643A /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 462D4056CF84C59F74DEA101 /* Assets.xcassets */; };
 		53798B90C5ECC37D7C4D457D /* MobileCatalog.swift in Sources */ = {isa = PBXBuildFile; fileRef = D14DDD98F6ADA14EFEC101AD /* MobileCatalog.swift */; };
 		74E47B4FB2889FF899692E9E /* CloudlessApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9114C381E5EC610A49D522A4 /* CloudlessApp.swift */; };
 		78AAF860C635613749A3853E /* PictureMaker.swift in Sources */ = {isa = PBXBuildFile; fileRef = 31D6A96CF604D37AA4165587 /* PictureMaker.swift */; };
-		8BCA65EE1C3CD17E9D809757 /* llama.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = 81A3DA195224B6AB5D68A964 /* llama.xcframework */; };
 		8C7572753098D5FD0B3B50A0 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = 6F1BB402995AB79839CEDEAB /* PrivacyInfo.xcprivacy */; };
 		8F807169189879B94B5DF81B /* ChatStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 758057F6993D20F6BA36AA8D /* ChatStore.swift */; };
 		95B2AD6B9AB749D87C112EBD /* ConversationList.swift in Sources */ = {isa = PBXBuildFile; fileRef = D00F323257DF949A5328FE07 /* ConversationList.swift */; };
 		A0EA33DF46A1598DE6311A91 /* WebSearch.swift in Sources */ = {isa = PBXBuildFile; fileRef = A86659F8A9267B3E5F12943B /* WebSearch.swift */; };
 		A27A3F2522E931DBED028821 /* LlamaEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = F31306376BD9F319FEFDCE6C /* LlamaEngine.swift */; };
-		A55C7B0C68628F3790780267 /* AppReviewPromptManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 46FAA5C72159E76628416AB0 /* AppReviewPromptManager.swift */; };
-		B0B4F12055F72B7528B9C601 /* llama.xcframework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = 81A3DA195224B6AB5D68A964 /* llama.xcframework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
 		B4E5FA66E4FDC57B75F2B522 /* ChatView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0F5834DC7F3FAA43DC024CA7 /* ChatView.swift */; };
 		BC111381130A7DC1605969FD /* WebSearchTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1A314A52FAD576EE6D98BC1E /* WebSearchTests.swift */; };
-		C624C64A9B1294B24006C8C2 /* ConversationList.swift in Sources */ = {isa = PBXBuildFile; fileRef = D00F323257DF949A5328FE07 /* ConversationList.swift */; };
 		CB0DAAC5B93F7E0225A2304E /* CloudlessTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = FA611F3039895DAA91253BF9 /* CloudlessTests.swift */; };
 		CEA4540CB248BCD1288025F6 /* AppReviewPromptManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 46FAA5C72159E76628416AB0 /* AppReviewPromptManager.swift */; };
-		DCECD70B19B555BF1F8C285E /* Theme.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0823344DBC7B47093DD27B20 /* Theme.swift */; };
-		DE5EB1B6C37650F45A69E52B /* ChatStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 758057F6993D20F6BA36AA8D /* ChatStore.swift */; };
-		DEFE383F2183789BAF54237C /* WebSearch.swift in Sources */ = {isa = PBXBuildFile; fileRef = A86659F8A9267B3E5F12943B /* WebSearch.swift */; };
 		E6DE898DF9326ECA6D20898E /* CloudlessViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6BAEBC43CCE0E08F18E7B9FC /* CloudlessViewModel.swift */; };
 		E6F6FD2FD3D58632F27C08C4 /* Platform.swift in Sources */ = {isa = PBXBuildFile; fileRef = 847976D9168FCA7FD58ED01F /* Platform.swift */; };
 		E827C9A4EB8C71B86408A7EA /* ChatModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = 78E9FDCD635ED27035D3F99F /* ChatModels.swift */; };
-		F129F208D55C328B9180D4CF /* Platform.swift in Sources */ = {isa = PBXBuildFile; fileRef = 847976D9168FCA7FD58ED01F /* Platform.swift */; };
 		F266E15036B4E2F089146C12 /* CloudlessChartView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 96B1385F17EC40D404EB43F8 /* CloudlessChartView.swift */; };
-		F3E575A436B66825DAD44195 /* CloudlessViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6BAEBC43CCE0E08F18E7B9FC /* CloudlessViewModel.swift */; };
-		F62C62EBC851194E25B82856 /* MobileCatalog.swift in Sources */ = {isa = PBXBuildFile; fileRef = D14DDD98F6ADA14EFEC101AD /* MobileCatalog.swift */; };
 		F661F00916CB5B635B2F6587 /* ImageIntent.swift in Sources */ = {isa = PBXBuildFile; fileRef = 56AE81D8E0E21894902A0C94 /* ImageIntent.swift */; };
 /* End PBXBuildFile section */
 
@@ -63,20 +42,6 @@
 		};
 /* End PBXContainerItemProxy section */
 
-/* Begin PBXCopyFilesBuildPhase section */
-		5ECDD3CF78E20615F2E43C56 /* Embed Frameworks */ = {
-			isa = PBXCopyFilesBuildPhase;
-			buildActionMask = 2147483647;
-			dstPath = "";
-			dstSubfolderSpec = 10;
-			files = (
-				B0B4F12055F72B7528B9C601 /* llama.xcframework in Embed Frameworks */,
-			);
-			name = "Embed Frameworks";
-			runOnlyForDeploymentPostprocessing = 0;
-		};
-/* End PBXCopyFilesBuildPhase section */
-
 /* Begin PBXFileReference section */
 		0823344DBC7B47093DD27B20 /* Theme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Theme.swift; sourceTree = "<group>"; };
 		0F5834DC7F3FAA43DC024CA7 /* ChatView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatView.swift; sourceTree = "<group>"; };
@@ -86,14 +51,12 @@
 		3DE17E7618CCAA8AD6AE35BD /* CloudlessTests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = CloudlessTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		462D4056CF84C59F74DEA101 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		46FAA5C72159E76628416AB0 /* AppReviewPromptManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppReviewPromptManager.swift; sourceTree = "<group>"; };
-		560E7AD5A9AC7A632C8D674D /* CloudlessMac.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = CloudlessMac.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		56AE81D8E0E21894902A0C94 /* ImageIntent.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ImageIntent.swift; sourceTree = "<group>"; };
 		6BAEBC43CCE0E08F18E7B9FC /* CloudlessViewModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CloudlessViewModel.swift; sourceTree = "<group>"; };
 		6F1BB402995AB79839CEDEAB /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
 		758057F6993D20F6BA36AA8D /* ChatStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatStore.swift; sourceTree = "<group>"; };
 		78E9FDCD635ED27035D3F99F /* ChatModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatModels.swift; sourceTree = "<group>"; };
 		7E602655A72208A0B972E9F6 /* ModelDownloader.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ModelDownloader.swift; sourceTree = "<group>"; };
-		81A3DA195224B6AB5D68A964 /* llama.xcframework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.xcframework; name = llama.xcframework; path = Frameworks/llama.xcframework; sourceTree = "<group>"; };
 		847976D9168FCA7FD58ED01F /* Platform.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Platform.swift; sourceTree = "<group>"; };
 		9114C381E5EC610A49D522A4 /* CloudlessApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CloudlessApp.swift; sourceTree = "<group>"; };
 		96B1385F17EC40D404EB43F8 /* CloudlessChartView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CloudlessChartView.swift; sourceTree = "<group>"; };
@@ -104,20 +67,10 @@
 		D14DDD98F6ADA14EFEC101AD /* MobileCatalog.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MobileCatalog.swift; sourceTree = "<group>"; };
 		F0CAA2D446D9145DB544891D /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
 		F31306376BD9F319FEFDCE6C /* LlamaEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LlamaEngine.swift; sourceTree = "<group>"; };
+		F67550263A539330A6305FF5 /* Cloudless.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Cloudless.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		F7F3DB1B20995DF5E5CDC29E /* PictureTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PictureTests.swift; sourceTree = "<group>"; };
 		FA611F3039895DAA91253BF9 /* CloudlessTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CloudlessTests.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
-
-/* Begin PBXFrameworksBuildPhase section */
-		32CB390DAB70C36748AA110B /* Frameworks */ = {
-			isa = PBXFrameworksBuildPhase;
-			buildActionMask = 2147483647;
-			files = (
-				8BCA65EE1C3CD17E9D809757 /* llama.xcframework in Frameworks */,
-			);
-			runOnlyForDeploymentPostprocessing = 0;
-		};
-/* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
 		1559E739819106E50B93A226 /* Cloudless */ = {
@@ -138,7 +91,7 @@
 			isa = PBXGroup;
 			children = (
 				B34CC0A460B1ECB54DA05C7A /* Cloudless.app */,
-				560E7AD5A9AC7A632C8D674D /* CloudlessMac.app */,
+				F67550263A539330A6305FF5 /* Cloudless.app */,
 				3DE17E7618CCAA8AD6AE35BD /* CloudlessTests.xctest */,
 			);
 			name = Products;
@@ -177,7 +130,6 @@
 			children = (
 				1559E739819106E50B93A226 /* Cloudless */,
 				F74A833A82467E0B36A3CE8C /* CloudlessTests */,
-				E34DBEC353439B172466A351 /* Frameworks */,
 				25DAEF68E3B0768E44A54EB5 /* Products */,
 			);
 			sourceTree = "<group>";
@@ -202,14 +154,6 @@
 				0823344DBC7B47093DD27B20 /* Theme.swift */,
 			);
 			path = Views;
-			sourceTree = "<group>";
-		};
-		E34DBEC353439B172466A351 /* Frameworks */ = {
-			isa = PBXGroup;
-			children = (
-				81A3DA195224B6AB5D68A964 /* llama.xcframework */,
-			);
-			name = Frameworks;
 			sourceTree = "<group>";
 		};
 		F74A833A82467E0B36A3CE8C /* CloudlessTests */ = {
@@ -259,10 +203,8 @@
 			isa = PBXNativeTarget;
 			buildConfigurationList = F5A57EC3F1EDA7427BA7C425 /* Build configuration list for PBXNativeTarget "CloudlessMac" */;
 			buildPhases = (
+				26EC3A5D76FDEAEBD1FFD8FE /* Assemble desktop for the Mac App Store */,
 				78C59ADC374F8E412A7530B3 /* Sources */,
-				79127917EE0BD4471352374C /* Resources */,
-				32CB390DAB70C36748AA110B /* Frameworks */,
-				5ECDD3CF78E20615F2E43C56 /* Embed Frameworks */,
 			);
 			buildRules = (
 			);
@@ -272,7 +214,7 @@
 			packageProductDependencies = (
 			);
 			productName = CloudlessMac;
-			productReference = 560E7AD5A9AC7A632C8D674D /* CloudlessMac.app */;
+			productReference = F67550263A539330A6305FF5 /* Cloudless.app */;
 			productType = "com.apple.product-type.application";
 		};
 		F4EE8C4FCAE904BF41B71892 /* Cloudless */ = {
@@ -348,18 +290,29 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
-		79127917EE0BD4471352374C /* Resources */ = {
-			isa = PBXResourcesBuildPhase;
-			buildActionMask = 2147483647;
-			files = (
-				1F90F6022ABEFAC22E7AB1E4 /* Assets.xcassets in Resources */,
-				3F4EDF4A953CAE85A66A362F /* PrivacyInfo.xcprivacy in Resources */,
-			);
-			runOnlyForDeploymentPostprocessing = 0;
-		};
 /* End PBXResourcesBuildPhase section */
 
 /* Begin PBXShellScriptBuildPhase section */
+		26EC3A5D76FDEAEBD1FFD8FE /* Assemble desktop for the Mac App Store */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputFileListPaths = (
+			);
+			inputPaths = (
+			);
+			name = "Assemble desktop for the Mac App Store";
+			outputFileListPaths = (
+			);
+			outputPaths = (
+				"$(DERIVED_FILE_DIR)/StoreInfo.plist",
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "set -eu\nsh \"$SRCROOT/scripts/prepare-mac-store.sh\"\npython3 \"$SRCROOT/scripts/assemble-mac-store.py\"\n";
+		};
 		F39E7905914C320807295BD8 /* Embed llama.framework (device) */ = {
 			isa = PBXShellScriptBuildPhase;
 			alwaysOutOfDate = 1;
@@ -410,23 +363,6 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				A55C7B0C68628F3790780267 /* AppReviewPromptManager.swift in Sources */,
-				36024BDA8A1838C75EF0C8B2 /* ChatModels.swift in Sources */,
-				DE5EB1B6C37650F45A69E52B /* ChatStore.swift in Sources */,
-				15CAEEAF6589BB59E8B49B7B /* ChatView.swift in Sources */,
-				4C7DD52C30D6E2DD441114C2 /* CloudlessApp.swift in Sources */,
-				3A7DC7BA0A51A80D6F4653A5 /* CloudlessChartView.swift in Sources */,
-				F3E575A436B66825DAD44195 /* CloudlessViewModel.swift in Sources */,
-				C624C64A9B1294B24006C8C2 /* ConversationList.swift in Sources */,
-				09D85BE304A16BDFBD2F0BC0 /* ImageIntent.swift in Sources */,
-				006823D7ACF465DEBBB404C2 /* LlamaEngine.swift in Sources */,
-				F62C62EBC851194E25B82856 /* MobileCatalog.swift in Sources */,
-				054E982B9ECC9269D5CB6F3D /* ModelDownloader.swift in Sources */,
-				1A53793E9CB4F611C3A3E3D0 /* PictureMaker.swift in Sources */,
-				F129F208D55C328B9180D4CF /* Platform.swift in Sources */,
-				2A4A0219230AFB241B115EC5 /* SettingsView.swift in Sources */,
-				DCECD70B19B555BF1F8C285E /* Theme.swift in Sources */,
-				DEFE383F2183789BAF54237C /* WebSearch.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -456,22 +392,19 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
-				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_ENTITLEMENTS = Mac/Cloudless.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				COMBINE_HIDPI_IMAGES = YES;
+				CURRENT_PROJECT_VERSION = 19;
 				DEVELOPMENT_TEAM = N2UQ9LCAR6;
 				ENABLE_HARDENED_RUNTIME = YES;
-				FRAMEWORK_SEARCH_PATHS = (
-					"$(inherited)",
-					"\"Frameworks\"",
-				);
-				INFOPLIST_FILE = Mac/Info.plist;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = "$(DERIVED_FILE_DIR)/StoreInfo.plist";
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 				);
-				MARKETING_VERSION = 1.0.2;
+				MARKETING_VERSION = 2.7.17;
 				PRODUCT_BUNDLE_IDENTIFIER = ai.cloudless.ios;
 				PRODUCT_NAME = Cloudless;
 				SDKROOT = macosx;
@@ -586,7 +519,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.0.3;
+				MARKETING_VERSION = 1.0.4;
 				"OTHER_LDFLAGS[sdk=iphoneos*]" = (
 					"$(inherited)",
 					"-framework",
@@ -639,7 +572,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.0.3;
+				MARKETING_VERSION = 1.0.4;
 				"OTHER_LDFLAGS[sdk=iphoneos*]" = (
 					"$(inherited)",
 					"-framework",
@@ -717,22 +650,19 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
-				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_ENTITLEMENTS = Mac/Cloudless.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				COMBINE_HIDPI_IMAGES = YES;
+				CURRENT_PROJECT_VERSION = 19;
 				DEVELOPMENT_TEAM = N2UQ9LCAR6;
 				ENABLE_HARDENED_RUNTIME = YES;
-				FRAMEWORK_SEARCH_PATHS = (
-					"$(inherited)",
-					"\"Frameworks\"",
-				);
-				INFOPLIST_FILE = Mac/Info.plist;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = "$(DERIVED_FILE_DIR)/StoreInfo.plist";
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 				);
-				MARKETING_VERSION = 1.0.2;
+				MARKETING_VERSION = 2.7.17;
 				PRODUCT_BUNDLE_IDENTIFIER = ai.cloudless.ios;
 				PRODUCT_NAME = Cloudless;
 				SDKROOT = macosx;

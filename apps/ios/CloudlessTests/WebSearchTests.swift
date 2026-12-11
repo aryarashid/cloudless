@@ -258,7 +258,7 @@ final class WebSearchTests: XCTestCase {
                       {"id":"6F1C2D3E-0000-4000-8000-000000000003","role":"assistant","content":"Hello","reasoning":"","modelLabel":"Swift","tokensPerSecond":40,"createdAt":"2026-12-01T10:00:01Z"}]}]
         """
         try Data(oldChats.utf8).write(to: tmp.appendingPathComponent("conversations.json"))
-        try Data(#"{"appearance":"dark"}"#.utf8).write(to: tmp.appendingPathComponent("settings.json"))
+        try Data(#"{"appearance":"dark","webSearchEnabled":true}"#.utf8).write(to: tmp.appendingPathComponent("settings.json"))
 
         let store = ChatStore(baseDirectory: tmp)
         let loaded = store.loadConversations()
@@ -267,16 +267,23 @@ final class WebSearchTests: XCTestCase {
         let settings = store.loadSettings()
         XCTAssertEqual(settings.appearance, .dark)
         XCTAssertNil(settings.storageLimitGB)
-        XCTAssertTrue(settings.webSearchEnabled)
+        XCTAssertFalse(settings.webSearchEnabled)
+        XCTAssertNil(WebSearchIntent.query(for: "Remind me to review the picnic plan tomorrow", previousUserPrompt: nil))
+
+        XCTAssertNil(WebSearchIntent.query(for: "Could you please set me a reminder for tomorrow?", previousUserPrompt: nil))
+        XCTAssertNil(WebSearchIntent.query(for: "Search the web", previousUserPrompt: "Remind me to call Alex tomorrow"))
 
         // A reply with sources survives a save and load.
         var conversation = loaded[0]
         conversation.messages[1].webQuery = "q"
         conversation.messages[1].sources = [WebSource(title: "T", url: "https://a.test", snippet: "s")]
-        store.saveConversations([conversation])
+        try store.saveConversations([conversation])
         XCTAssertEqual(store.loadConversations().first?.messages.last?.sources?.first?.domain, "a.test")
 
         var off = ChatStore.PersistedSettings()
+        off.webSearchEnabled = true
+        store.saveSettings(off)
+        XCTAssertTrue(store.loadSettings().webSearchEnabled)
         off.webSearchEnabled = false
         store.saveSettings(off)
         XCTAssertFalse(store.loadSettings().webSearchEnabled)

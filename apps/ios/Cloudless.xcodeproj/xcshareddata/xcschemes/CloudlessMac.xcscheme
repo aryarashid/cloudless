@@ -17,7 +17,7 @@
             <BuildableReference
                BuildableIdentifier = "primary"
                BlueprintIdentifier = "A22507B4368C269999495EE7"
-               BuildableName = "CloudlessMac.app"
+               BuildableName = "Cloudless.app"
                BlueprintName = "CloudlessMac"
                ReferencedContainer = "container:Cloudless.xcodeproj">
             </BuildableReference>
@@ -34,7 +34,7 @@
          <BuildableReference
             BuildableIdentifier = "primary"
             BlueprintIdentifier = "A22507B4368C269999495EE7"
-            BuildableName = "CloudlessMac.app"
+            BuildableName = "Cloudless.app"
             BlueprintName = "CloudlessMac"
             ReferencedContainer = "container:Cloudless.xcodeproj">
          </BuildableReference>
@@ -57,7 +57,7 @@
          <BuildableReference
             BuildableIdentifier = "primary"
             BlueprintIdentifier = "A22507B4368C269999495EE7"
-            BuildableName = "CloudlessMac.app"
+            BuildableName = "Cloudless.app"
             BlueprintName = "CloudlessMac"
             ReferencedContainer = "container:Cloudless.xcodeproj">
          </BuildableReference>
@@ -76,7 +76,7 @@
          <BuildableReference
             BuildableIdentifier = "primary"
             BlueprintIdentifier = "A22507B4368C269999495EE7"
-            BuildableName = "CloudlessMac.app"
+            BuildableName = "Cloudless.app"
             BlueprintName = "CloudlessMac"
             ReferencedContainer = "container:Cloudless.xcodeproj">
          </BuildableReference>

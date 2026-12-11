@@ -1,0 +1,32 @@
+appId: ai.cloudless.ios
+productName: Cloudless
+npmRebuild: false
+directories:
+  output: release/store
+  buildResources: resources
+files:
+  - dist-electron/**
+  - "!node_modules/**"
+extraResources:
+  - from: ../server/dist/server.mjs
+    to: server.mjs
+  - from: ../web/dist
+    to: web
+  - from: ../../THIRD_PARTY_NOTICES.md
+    to: THIRD_PARTY_NOTICES.md
+  - from: ../../licenses
+    to: licenses
+mac:
+  icon: resources/icon.icns
+  category: public.app-category.productivity
+  minimumSystemVersion: "14.0"
+  extendInfo:
+    ElectronTeamID: N2UQ9LCAR6
+    NSMicrophoneUsageDescription: Cloudless uses the microphone for on-device voice dictation.
+    ITSAppUsesNonExemptEncryption: false
+mas:
+  # Xcode signs the assembled app and its nested code with its selected team.
+  identity: null
+  target:
+    - target: mas
+      arch: universal

@@ -1,11 +1,14 @@
 import type {
   ChatAttachment,
   ChatMessage,
+  ChatPermissions,
+  ImageModelState,
   Conversation,
   DesktopMenuAction,
   ModelState,
   UpdateState,
 } from "@cloudless/shared";
+import { formatBytes } from "@cloudless/shared";
 import {
   EllipsisIcon,
   FileDownIcon,
@@ -30,12 +33,22 @@ import { Sidebar, type SidebarHandle } from "~/components/sidebar/Sidebar";
 import { Button } from "~/components/ui/button";
 import { CommandPalette, type PaletteAction } from "~/components/ui/CommandPalette";
 import { IconButton } from "~/components/ui/icon-button";
-import { Menu, MenuItem, MenuPopup, MenuShortcut, MenuTrigger } from "~/components/ui/menu";
+import { Menu, MenuItem, MenuPopup, MenuSeparator, MenuShortcut, MenuTrigger } from "~/components/ui/menu";
 import { Spinner } from "~/components/ui/spinner";
 import { Toaster } from "~/components/ui/toaster";
 import { TooltipProvider } from "~/components/ui/tooltip";
 import { OpenInWorkbenchContext } from "~/components/workbench/context";
 import { folderName } from "~/components/workbench/useWorkspace";
+
+function pictureSetupLabel(model: ImageModelState | undefined) {
+  if (!model || model.status === "installed") return undefined;
+  const name = model.definition.shortName;
+  const size = formatBytes(model.totalBytes || model.definition.sizeBytes);
+  if (model.status === "queued") return `${name} · ${size} download queued`;
+  if (model.status === "verifying") return `Verifying ${name} on this computer`;
+  if (model.status === "downloading") return `Downloading ${name} · ${formatBytes(model.downloadedBytes)} of ${size}`;
+  return `Sending downloads ${name} to this computer (${size}).`;
+}
 
 const SettingsModal = lazy(() =>
   import("~/components/settings/SettingsModal").then((m) => ({ default: m.SettingsModal })),
@@ -192,9 +205,11 @@ export function App() {
   useKeepAwake(streamingIds.size > 0 || anyDownloadActive(models, imageModels));
   const ready = Boolean(setup?.readyForChat);
   /** This computer has an image studio, so pictures can be asked for. */
-  const imageAvailable = imageModels.length > 0;
-  /** At least one local image model is already downloaded on disk. */
-  const imageReady = imageModels.some((model) => model.status === "installed");
+  const chosenPicture = imageModels.find((m) => m.definition.id === settings?.imageModelId && m.fitsThisComputer !== false)
+    ?? imageModels.find((m) => m.recommended) ?? imageModels.find((m) => m.fitsThisComputer !== false);
+  const imageAvailable = Boolean(chosenPicture && chosenPicture.fitsThisComputer !== false);
+  const imageReady = chosenPicture?.status === "installed";
+  const pictureDownload = pictureSetupLabel(chosenPicture);
   /** The model in use can look at pictures, so they are offered as attachments. */
   const installedModelsSignature = models
     .filter(isInstalled)
@@ -623,6 +638,18 @@ export function App() {
   const canSaveWorkflow = canExport;
   const [savingWorkflow, setSavingWorkflow] = useState(false);
   const [chatMenuOpen, setChatMenuOpen] = useState(false);
+  const [permissions, setPermissions] = useState<ChatPermissions | "unavailable" | null>(null);
+  useEffect(() => {
+    setPermissions(null);
+    if (!chatMenuOpen) return;
+    const controller = new AbortController();
+    void api.chatPermissions(activeId, controller.signal).then(
+      (result) => { if (!controller.signal.aborted) setPermissions(result); },
+      () => { if (!controller.signal.aborted) setPermissions("unavailable"); },
+    );
+    return () => controller.abort();
+  }, [chatMenuOpen, activeId, workspacePath, settings?.webAccessEnabled, settings?.connectionsEnabled]);
+
 
   const deleteConversation = async (conversationId: string) => {
     const removed = await data.removeConversation(conversationId);
@@ -801,6 +828,14 @@ export function App() {
         ]
       : []),
     {
+      id: "read-scanned-pdf",
+      label: "Read a Scanned PDF",
+      note: "Offline · English",
+      keywords: "ocr extract text recognize read scanned pdf document",
+      icon: FileDownIcon,
+      run: () => composer.current?.chooseScannedPdf(),
+    },
+    {
       id: "open-settings",
       label: "Open Settings",
       icon: Settings2Icon,
@@ -874,6 +909,8 @@ export function App() {
         models={models}
         onOpenModels={() => openSettings("models")}
         onRetry={() => data.startSetup(true)}
+        onBackgroundDownloads={(enabled) => enabled ? data.resumeDownloads() : data.pauseDownloads()}
+        dismissedModelIds={settings?.dismissedModelIds}
         setup={setup}
       />
     );
@@ -996,7 +1033,7 @@ export function App() {
                 </IconButton>
               </div>
             )}
-            {canExport && (
+            {
               <div className="app-no-drag -me-1.5 flex shrink-0 animate-fade items-center">
                 <Menu onOpenChange={setChatMenuOpen} open={chatMenuOpen}>
                   <MenuTrigger
@@ -1016,6 +1053,8 @@ export function App() {
                       <FolderOpenIcon />
                       {workspacePath ? "Change folder" : "Connect a folder"}
                     </MenuItem>
+                    <MenuItem onClick={() => composer.current?.chooseScannedPdf()}>Read a scanned PDF · English</MenuItem>
+                    {canExport && <>
                     <MenuItem onClick={() => setSavingWorkflow(true)}>
                       <ListChecksIcon />
                       Save as workflow
@@ -1025,10 +1064,21 @@ export function App() {
                       Export as Markdown
                       <MenuShortcut>{isMac ? "⇧⌘E" : "Ctrl+Shift+E"}</MenuShortcut>
                     </MenuItem>
+                    </>}
+                    <MenuSeparator />
+                    <div className="max-w-72 px-2 py-1.5 text-xs leading-5 text-muted-foreground" aria-live="polite">
+                      {permissions === "unavailable" ? "Chat access details unavailable" : !permissions ? "Checking chat access…" : <>
+                        <div>Web search {permissions.web ? "on" : "off"}</div>
+                        <div className="truncate" title={permissions.folder ?? undefined}>Folder · {permissions.folder ? folderName(permissions.folder) : permissions.folderUnconfirmed ? "Reconnect to grant access" : "None linked"}</div>
+                        <div>{permissions.savedCommands} saved command approvals · {permissions.sessionApprovals} session approvals</div>
+                        <div>Connections · {permissions.connections.enabled ? `${permissions.connections.allowed} allowed, ${permissions.connections.ask} ask first` : "Off"}</div>
+                      </>}
+                    </div>
+                    <MenuItem onClick={() => openSettings("computer")}><Settings2Icon />Manage computer access</MenuItem>
                   </MenuPopup>
                 </Menu>
               </div>
-            )}
+            }
           </header>
 
           <OpenInWorkbenchContext value={openInWorkbench}>
@@ -1036,6 +1086,8 @@ export function App() {
             composerRef={composer}
             imageAvailable={imageAvailable}
             imageReady={imageReady}
+            pictureDownload={pictureDownload}
+            webAccess={settings ? webSearchOn : undefined}
             visionAvailable={visionAvailable}
             conversationId={activeId}
             modelSelector={

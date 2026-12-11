@@ -36,6 +36,13 @@ export default defineConfig({
     outDir: "dist",
     emptyOutDir: true,
     target: "es2022",
+    rollupOptions: {
+      output: {
+        // Tesseract appends the language code and extension to a directory URL.
+        assetFileNames: (asset) => asset.names.includes("eng.traineddata.gz")
+          ? "assets/ocr-eng-1.0.0/eng.traineddata.gz" : "assets/[name]-[hash][extname]",
+      },
+    },
     chunkSizeWarningLimit: 900,
   },
 });

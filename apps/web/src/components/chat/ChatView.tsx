@@ -94,6 +94,7 @@ export function EmptyState({
   disabled,
   imageAvailable,
   imageReady,
+  webAccess,
   installedCount,
   downloadingModel,
   onOpenModels,
@@ -102,11 +103,11 @@ export function EmptyState({
   disabled: boolean;
   imageAvailable: boolean;
   imageReady: boolean;
+  webAccess?: boolean;
   installedCount: number;
   downloadingModel?: ModelState;
   onOpenModels?: () => void;
 }) {
-  void imageAvailable;
   const needsModel = disabled && installedCount === 0;
   return (
     <div className="relative mx-auto flex w-full max-w-[38rem] flex-1 flex-col justify-center-safe px-6 py-10 narrow:px-4 narrow:py-6">
@@ -116,7 +117,7 @@ export function EmptyState({
         <h1 className="text-display text-[1.375rem] text-foreground leading-[1.2]">
           New conversation
         </h1>
-        <p className="mt-1.5 text-[0.8125rem] text-muted-foreground leading-5">Models run locally. Optional web search can be turned off in Settings.</p>
+        <p className="mt-1.5 text-[0.8125rem] text-muted-foreground leading-5">Models run locally.{webAccess !== undefined && ` Web search is ${webAccess ? "on" : "off"}.`}</p>
 
         {needsModel && (
           <div
@@ -157,8 +158,8 @@ export function EmptyState({
         >
           {STARTERS.map((starter) => {
             const detail =
-              starter.image && imageReady
-                ? "Painted locally by your image studio"
+              starter.image
+                ? imageAvailable && imageReady ? "Painted by your local picture model" : "An SVG drawing by your chat model"
                 : starter.detail;
             return (
               <li className="min-w-0" key={starter.label}>
@@ -405,6 +406,8 @@ export interface ChatViewProps {
   imageAvailable?: boolean;
   /** At least one local image model is installed on disk. */
   imageReady?: boolean;
+  pictureDownload?: string;
+  webAccess?: boolean;
   /** The model in use can look at pictures. */
   visionAvailable?: boolean;
   onSend: (
@@ -435,6 +438,8 @@ export function ChatView({
   composerRef,
   imageAvailable = false,
   imageReady = false,
+  pictureDownload,
+  webAccess,
   visionAvailable = false,
   onSend,
   onEditMessage,
@@ -450,6 +455,7 @@ export function ChatView({
   useImperativeHandle(composerRef, () => ({
     focus: () => composer.current?.focus(),
     addFiles: (files) => composer.current?.addFiles(files),
+    chooseScannedPdf: () => composer.current?.chooseScannedPdf(),
   }));
   const dragging = useFileDrop((files) => composer.current?.addFiles(files));
   const streaming = stream !== null;
@@ -626,6 +632,7 @@ export function ChatView({
               downloadingModel={downloadingModel}
               imageAvailable={imageAvailable}
               imageReady={imageReady}
+              webAccess={webAccess}
               installedCount={installedCount}
               onOpenModels={onOpenModels}
               onPick={(prompt, options) => void onSend(prompt, [], options)}
@@ -789,6 +796,7 @@ export function ChatView({
           canSend={historyReady && Boolean(selectedModel)}
           conversationKey={conversationId ?? NEW_CHAT_DRAFT_KEY}
           imageAvailable={imageAvailable}
+          pictureDownload={pictureDownload}
           modelSelector={modelSelector}
           onCancelSteer={(steerId) =>
             conversationId ? cancelPendingSteer(conversationId, steerId) : false
