@@ -121,7 +121,7 @@ describe("hardware recommendations", () => {
       }
     }
     expect(refused).toEqual([]);
-  });
+  }, 20_000); // 19,505 disk and engine combinations per RAM size.
 
   it.each([16, 32, 64])("keeps the same pick while its models download, one after another (%i GB RAM)", (ram) => {
     for (let disk = 16; disk <= 120; disk += 1) {
