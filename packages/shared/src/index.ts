@@ -164,6 +164,8 @@ export interface ModelDefinition {
     | "Custom";
   /** Set on a model the person added themselves: a file from their computer, or a Hugging Face link. */
   source?: CustomModelSource;
+  /** An installed chat file that also belongs to a supported picture pipeline. */
+  pictureImportName?: string;
   role: ModelRole;
   roleLabel: string;
   /** Optional intent specialty: when manually installed, Auto prefers this model for matching turns. */
@@ -198,7 +200,14 @@ export interface ModelDefinition {
 export type CustomModelSource = "user-file" | "user-link";
 
 /** What Cloudless found when it looked at a model the person wants to add, before anything is copied or downloaded. */
+export interface CustomPictureInspection {
+  modelId: string;
+  missingBytes: number;
+  files: { role: ImageModelFileRole; name: string; sizeBytes: number; sha256: string; available: boolean; remainingBytes?: number }[];
+}
+
 export interface CustomModelInspection {
+  picture?: CustomPictureInspection;
   source: CustomModelSource;
   /** True when the model can be added on this computer. When false, `reasons` says why. */
   ok: boolean;
@@ -233,6 +242,9 @@ export interface CustomModelInspection {
 }
 
 export interface CustomModelRequest {
+  installedModelId?: string;
+  /** Only these missing picture components were approved at inspection. */
+  pictureDownload?: { modelId: string; hashes: string[] };
   /** A .gguf file on this computer (absolute path). */
   path?: string;
   /** A Hugging Face link or `owner/repo`. */
@@ -331,6 +343,9 @@ export interface ImageModelDefinition {
   cfgScale: number;
   /** sd-cli sampling method. Absent means the engine's own choice for older models (`euler_a`). */
   sampler?: "euler" | "euler_a";
+  /** Explicit noise schedule required by distilled models such as Qwen Image 2.1 Turbo. */
+  sigmas?: number[];
+  custom?: boolean;
   /** Flow shift for models that need one set by hand. */
   flowShift?: number;
   defaultWidth: number;

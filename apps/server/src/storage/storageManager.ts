@@ -609,11 +609,9 @@ export class StorageManager extends EventEmitter implements IStorageManager {
         }
       }
       // Remove abandoned imports, but never remove a copy this process is still writing.
-      if (kind === "chat") {
-        for (const file of files) {
-          if (!file.name.endsWith(".importing") || activeModelImports.has(path.resolve(file.path))) continue;
-          if (aggressive || now - file.mtimeMs > 60 * 60_000) await remove(file, dir);
-        }
+      for (const file of files) {
+        if (!file.name.endsWith(".importing") || activeModelImports.has(path.resolve(file.path))) continue;
+        if (aggressive || now - file.mtimeMs > 60 * 60_000) await remove(file, dir);
       }
       // A resume note is only useful next to its `.part`. Drop it with the `.part`, or when the `.part` is gone.
       const names = new Set(files.map((file) => file.name));

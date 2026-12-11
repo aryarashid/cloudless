@@ -748,7 +748,7 @@ function verifyModelFile(filePath: string, name: string): Promise<boolean> {
 }
 
 /** The format check that fits a partial download of a model file. */
-function looksLikeModelPrefix(filePath: string, name: string): Promise<boolean> {
+export function looksLikeModelPrefix(filePath: string, name: string): Promise<boolean> {
   return isGguf(name) ? looksLikeGgufPrefix(filePath) : looksLikeSafetensorsPrefix(filePath);
 }
 
@@ -899,6 +899,8 @@ function lastLines(text: string, count = 3): string {
 /* ------------------------------------------------------------------------ */
 
 export interface SdFeatures {
+  customSigmas?: boolean;
+  diffusionFlashAttention?: boolean;
   samplingMethod: boolean;
   eulerA: boolean;
   seed: boolean;
@@ -930,6 +932,8 @@ export async function probeSdBinary(binary: string): Promise<SdFeatures | null> 
   if (!/(^|\s)-m[,\s]|--model\b/.test(text) || !/(^|\s)-p[,\s]|--prompt\b/.test(text)) return null;
   const has = (flag: string) => new RegExp(`(^|[\\s,])${flag.replace(/[-]/g, "\\-")}(?=[\\s,=<]|$)`, "m").test(text);
   return {
+    customSigmas: has("--sigmas"),
+    diffusionFlashAttention: has("--diffusion-fa"),
     samplingMethod: has("--sampling-method"),
     eulerA: /euler_a/.test(text),
     seed: has("--seed") || has("-s"),
@@ -1097,7 +1101,13 @@ export async function resolveSdReleaseAsset(
 
 type ProgressFn = (progress: number, detail: string) => void;
 
+interface PictureImportDownload {
+  allowedHashes: ReadonlySet<string>;
+  protectedModelIds: ReadonlySet<string>;
+}
+
 interface ActiveDownload {
+  importPlan?: PictureImportDownload;
   controller: AbortController;
   promise: Promise<string>;
   listeners: Set<ProgressFn>;
@@ -1116,7 +1126,7 @@ interface ActiveGeneration {
  * - `sd_runtime_update` `{ ready, path, progress }`
  */
 export class ImageRuntime extends EventEmitter implements IImageRuntime {
-  private readonly catalog: readonly ImageModelDefinition[];
+  private readonly catalog: ImageModelDefinition[];
   private readonly states = new Map<string, ImageModelState>();
   private readonly downloads = new Map<string, ActiveDownload>();
   private readonly generations = new Set<ActiveGeneration>();
@@ -1128,6 +1138,7 @@ export class ImageRuntime extends EventEmitter implements IImageRuntime {
   private storageManager: IStorageManager | null;
   private readonly llamaRuntime: ILlamaRuntime | null;
 
+  private readonly networkAllowed: () => boolean;
   private sdBinary: string | null = null;
   private sdFeatures: SdFeatures | null = null;
   private sdProgress = 0;
@@ -1160,28 +1171,25 @@ export class ImageRuntime extends EventEmitter implements IImageRuntime {
   constructor(
     private readonly paths: CloudlessPaths,
     private readonly hardware: HardwareProfile,
-    deps?: { llamaRuntime?: ILlamaRuntime; storageManager?: IStorageManager; catalog?: readonly ImageModelDefinition[] },
+    deps?: { llamaRuntime?: ILlamaRuntime; storageManager?: IStorageManager; catalog?: readonly ImageModelDefinition[]; networkAllowed?: () => boolean },
   ) {
     super();
-    this.catalog = deps?.catalog ?? IMAGE_MODEL_CATALOG;
+    this.catalog = [];
+    this.networkAllowed = deps?.networkAllowed ?? (() => true);
     this.llamaRuntime = deps?.llamaRuntime ?? null;
     this.storageManager = deps?.storageManager ?? null;
-    for (const definition of this.catalog) {
-      this.states.set(definition.id, {
-        definition,
-        recommended: false,
-        status: "not_installed",
-        downloadedBytes: 0,
-        totalBytes: definition.sizeBytes,
-        progress: 0,
-        speedBytesPerSec: 0,
-        etaSeconds: null,
-        error: null,
-        localPath: null,
-        lastUsedAt: null,
-      });
-    }
+    for (const definition of deps?.catalog ?? IMAGE_MODEL_CATALOG) this.registerPictureModel(definition);
     this.markRecommended();
+  }
+
+  registerPictureModel(definition: ImageModelDefinition): void {
+    if (this.states.has(definition.id)) return;
+    this.catalog.push(definition);
+    this.states.set(definition.id, {
+      definition, recommended: false, status: "not_installed", downloadedBytes: 0,
+      totalBytes: definition.sizeBytes, progress: 0, speedBytesPerSec: 0,
+      etaSeconds: null, error: null, localPath: null, lastUsedAt: null,
+    });
   }
 
   /** StorageManager also takes this runtime, so one side is wired after construction. */
@@ -1384,7 +1392,7 @@ export class ImageRuntime extends EventEmitter implements IImageRuntime {
    * `signal` detaches this caller; the transfer stops (keeping the `.part` files) once no caller
    * is waiting.
    */
-  async ensureImageModel(modelId: string, onProgress?: ProgressFn, signal?: AbortSignal): Promise<string> {
+  async ensureImageModel(modelId: string, onProgress?: ProgressFn, signal?: AbortSignal, importPlan?: PictureImportDownload): Promise<string> {
     const state = this.states.get(modelId);
     if (!state) throw new Error(`Unknown image model: ${modelId}`);
     if (!this.initialized) await this.initialize();
@@ -1399,11 +1407,11 @@ export class ImageRuntime extends EventEmitter implements IImageRuntime {
       // hand this caller a "Download stopped" it never asked for, so wait it out and start over.
       await waitUnlessAborted(download.promise.catch(() => undefined), signal);
       if (signal?.aborted) throw abortError();
-      return this.ensureImageModel(modelId, onProgress, signal);
+      return this.ensureImageModel(modelId, onProgress, signal, importPlan);
     }
     if (!download) {
       const controller = new AbortController();
-      const created: ActiveDownload = { controller, listeners: new Set(), waiters: 0, promise: Promise.resolve("") };
+      const created: ActiveDownload = { importPlan, controller, listeners: new Set(), waiters: 0, promise: Promise.resolve("") };
       created.promise = this.runDownload(state, created).finally(() => {
         if (this.downloads.get(modelId) === created) this.downloads.delete(modelId);
       });
@@ -1459,7 +1467,7 @@ export class ImageRuntime extends EventEmitter implements IImageRuntime {
       const remaining = await this.remainingBytes(definition);
       if (this.storageManager) {
         const space = await this.storageManager.ensureSpaceForDownload(remaining, {
-          protectedModelIds: new Set([definition.id]),
+          protectedModelIds: download.importPlan?.protectedModelIds ?? new Set([definition.id]),
           reservationId,
           signal,
         });
@@ -1476,13 +1484,17 @@ export class ImageRuntime extends EventEmitter implements IImageRuntime {
       let lastProgressAt = Date.now();
       for (const file of definition.files) {
         if (await this.fileInPlace(file)) continue;
+        if (download.importPlan && !download.importPlan.allowedHashes.has(file.sha256)) {
+          throw new FatalDownloadError("A local picture file is missing. Check the model again to review its download.");
+        }
+        if (!file.downloadUrl) throw new FatalDownloadError("Add the original picture model file again in Settings > Models.");
         const partPath = this.partPath(file);
         let attempt = 0;
         let lastPartBytes = await fileSize(partPath);
         for (;;) {
           if (signal.aborted) throw abortError("Download stopped");
           try {
-            await this.downloadOnce(state, file, signal, report);
+            await this.downloadOnce(state, file, signal, report, download.importPlan);
             receivedBytes = true;
             lastProgressAt = Date.now();
             break;
@@ -1559,6 +1571,7 @@ export class ImageRuntime extends EventEmitter implements IImageRuntime {
     file: ImageModelFile,
     signal: AbortSignal,
     report: ProgressFn,
+    importPlan?: PictureImportDownload,
   ): Promise<void> {
     const { definition } = state;
     const partPath = this.partPath(file);
@@ -1578,7 +1591,7 @@ export class ImageRuntime extends EventEmitter implements IImageRuntime {
         if (!this.storageManager) return;
         const needed = await this.remainingBytes(definition);
         const space = await this.storageManager.ensureSpaceForDownload(needed, {
-          protectedModelIds: new Set([definition.id]),
+          protectedModelIds: importPlan?.protectedModelIds ?? new Set([definition.id]),
           reservationId: `image:${definition.id}`,
           signal,
         });
@@ -1604,6 +1617,7 @@ export class ImageRuntime extends EventEmitter implements IImageRuntime {
       }
       const headers: Record<string, string> = { "User-Agent": USER_AGENT };
       if (offset > 0) headers.Range = `bytes=${offset}-`;
+      if (definition.custom && !this.networkAllowed()) throw new FatalDownloadError("Turn on web access to fetch the missing picture files.");
       const response = await fetch(file.downloadUrl, { headers, redirect: "follow", signal: attemptSignal });
 
       if (response.status === 416) {
@@ -1778,6 +1792,14 @@ export class ImageRuntime extends EventEmitter implements IImageRuntime {
       for (const target of [this.filePath(file), this.partPath(file)]) {
         if (path.resolve(target).startsWith(dir)) await rm(target, { force: true });
       }
+    }
+    if (state.definition.custom) {
+      await rm(path.join(this.paths.dataDir, "picture-imports", modelId + ".json"), { force: true });
+      this.states.delete(modelId);
+      this.catalog.splice(this.catalog.indexOf(state.definition), 1);
+      if (this.chosenModelId === modelId) this.chosenModelId = null;
+      this.emitModels(true);
+      return;
     }
     this.update(state, {
       status: "not_installed",
@@ -2217,13 +2239,13 @@ export class ImageRuntime extends EventEmitter implements IImageRuntime {
 
   /** The best single-file model that fits this computer, installed or not. */
   private singleFileFallback(): string | null {
-    const order = [...AUTO_PICK_ORDER, ...this.catalog.map((model) => model.id)];
+    const order = [...AUTO_PICK_ORDER, ...this.catalog.filter((model) => !model.custom).map((model) => model.id)];
     return order.find((id) => this.isSingleFile(id) && this.fitsThisComputer(id)) ?? null;
   }
 
   /** The best installed model that fits this computer, other than `skip`. */
   private installedFallback(skip: string, singleFileOnly = false): string | null {
-    const order = [...AUTO_PICK_ORDER, ...this.catalog.map((model) => model.id)];
+    const order = [...AUTO_PICK_ORDER, ...this.catalog.filter((model) => !model.custom).map((model) => model.id)];
     for (const id of order) {
       if (id === skip || this.states.get(id)?.status !== "installed" || !this.fitsThisComputer(id)) continue;
       if (singleFileOnly && !this.isSingleFile(id)) continue;
@@ -2526,6 +2548,7 @@ export class ImageRuntime extends EventEmitter implements IImageRuntime {
 /** Throws when the engine lacks a flag the model needs. */
 function assertEngineSupports(definition: ImageModelDefinition, features: SdFeatures): void {
   const roles = new Set(definition.files.map((file) => file.role));
+  if (definition.sigmas && !features.customSigmas) throw new Error(`This image engine lacks the noise schedule required by ${definition.displayName}.`);
   if (roles.has("checkpoint")) return;
   if (!features.diffusionModel || (roles.has("text_encoder") && !features.llm)) {
     throw new Error(`This image engine is too old for ${definition.displayName}.`);
@@ -2566,6 +2589,10 @@ export function buildSdArgs(
   // The engine's own default sampler differs by model family, so name it.
   const sampler = definition.sampler ?? (features.eulerA ? "euler_a" : null);
   if (features.samplingMethod && sampler) args.push("--sampling-method", sampler);
+  if (definition.sigmas) {
+    args.push("--sigmas", definition.sigmas.join(","));
+    if (features.diffusionFlashAttention) args.push("--diffusion-fa");
+  }
   if (definition.flowShift !== undefined) args.push("--flow-shift", String(definition.flowShift));
   // sd-cli defaults to seed 42, which would give the same picture for the same prompt.
   if (features.seed) args.push("-s", "-1");
@@ -2619,7 +2646,7 @@ async function listFilesDeep(dir: string, depth = 3): Promise<string[]> {
   return out;
 }
 
-async function sha256File(filePath: string, signal?: AbortSignal): Promise<string> {
+export async function sha256File(filePath: string, signal?: AbortSignal): Promise<string> {
   const hash = createHash("sha256");
   const stream = createReadStream(filePath);
   const onAbort = () => stream.destroy(abortError("Download stopped"));

@@ -539,11 +539,11 @@ function installIpc(): void {
   ipcMain.handle("cloudless:pick-model-file", async (event) => {
     authorized(event);
     const result = await dialog.showOpenDialog(window!, {
-      title: "Choose a GGUF model file",
+      title: "Choose a model file",
       buttonLabel: "Choose",
       defaultPath: app.getPath("downloads"),
       properties: ["openFile"],
-      filters: [{ name: "GGUF models", extensions: ["gguf"] }],
+      filters: [{ name: "Model files", extensions: ["gguf", "safetensors"] }],
     });
     return result.canceled ? null : result.filePaths[0] ?? null;
   });

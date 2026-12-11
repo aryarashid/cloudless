@@ -15,6 +15,9 @@ import type { IStorageManager } from "../engineTypes.js";
 import { effectiveContextLength, getFreeDiskBytes } from "../hardware/profiler.js";
 import { getActiveCatalog, getUserModels, isUserModelId, setUserModels, USER_MODEL_ID_PREFIX } from "./catalog.js";
 import { fileByteSource, GgufError, httpByteSource, quantizationLabel, readGgufMetadata, type GgufMetadata } from "./gguf.js";
+import { CustomModelError, hfJson, parseHuggingFaceLink, type HuggingFaceLink } from "./modelSources.js";
+export { CustomModelError, parseHuggingFaceLink, type HuggingFaceLink } from "./modelSources.js";
+import { type PictureImports, pictureImportHint } from "./pictureImports.js";
 import { activeModelImports } from "./activeModelImports.js";
 import { inferActiveParamsB, rankModelForHardware } from "./ranker.js";
 
@@ -42,8 +45,6 @@ const REGISTRY_FILE = "user-models.json";
 const BACKUP_SUFFIX = ".backup";
 const MAX_USER_MODELS = 200;
 const HF_ORIGIN = "https://huggingface.co";
-const HF_REPO_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}\/[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$/;
-const HF_REVISION_RE = /^[A-Za-z0-9][A-Za-z0-9_.\/-]{0,127}$/;
 const SHA1_RE = /^[a-f0-9]{40}$/;
 const SHA256_RE = /^[a-f0-9]{64}$/;
 const SAFE_REPO_PATH_RE = /^[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)*\.gguf$/i;
@@ -163,6 +164,9 @@ function refusalReasons(meta: GgufMetadata): string[] {
   } else if (meta.architecture && EMBEDDING_ARCHITECTURES.has(meta.architecture)) {
     reasons.push("This is an embedding model. It turns text into numbers for search and can't chat.");
   }
+  if (meta.architecture && /^(?:qwen_image|z_image|flux|sdxl|stable.diffusion|ernie_image)/i.test(meta.architecture)) {
+    reasons.push("This is a picture model. Cloudless has no verified combination of components for this version yet.");
+  }
   if (meta.splitCount && meta.splitCount > 1) {
     reasons.push(`This model is split into ${meta.splitCount} files. Cloudless needs a single-file version.`);
   }
@@ -271,12 +275,6 @@ function buildPrepared(input: {
 // ---------------------------------------------------------------------------------------------
 // Local files
 
-export class CustomModelError extends Error {
-  constructor(message: string, readonly status = 400) {
-    super(message);
-  }
-}
-
 async function inspectLocalFile(filePath: string, hardware: HardwareProfile, existing: readonly ModelDefinition[]): Promise<Prepared & { sourcePath: string }> {
   if (typeof filePath !== "string" || !path.isAbsolute(filePath) || filePath.includes("\0")) {
     throw new CustomModelError("Choose a model file on this computer.");
@@ -327,68 +325,10 @@ async function inspectLocalFile(filePath: string, hardware: HardwareProfile, exi
 // ---------------------------------------------------------------------------------------------
 // Hugging Face links
 
-export interface HuggingFaceLink {
-  repo: string;
-  revision: string | null;
-  file: string | null;
-  folder?: string;
-}
-
-/** Reads `owner/repo`, or a huggingface.co link to a repo, a folder, or one file. Null when it isn't one. */
-export function parseHuggingFaceLink(input: string): HuggingFaceLink | null {
-  const text = input.trim();
-  if (!text || text.length > 600) return null;
-  if (HF_REPO_RE.test(text)) return { repo: text, revision: null, file: null };
-  let url: URL;
-  try {
-    url = new URL(/^https?:\/\//i.test(text) ? text : `https://${text}`);
-  } catch {
-    return null;
-  }
-  const host = url.hostname.toLowerCase();
-  if (host !== "huggingface.co" && host !== "www.huggingface.co" && host !== "hf.co") return null;
-  const parts = url.pathname.split("/").filter(Boolean).map((part) => decodeURIComponent(part));
-  if (parts[0] === "models") parts.shift();
-  if (parts.length < 2) return null;
-  const repo = `${parts[0]}/${parts[1]}`;
-  if (!HF_REPO_RE.test(repo)) return null;
-  const kind = parts[2];
-  if (!kind) return { repo, revision: null, file: null };
-  if (kind !== "blob" && kind !== "resolve" && kind !== "tree") return { repo, revision: null, file: null };
-  const revision = parts[3] ?? null;
-  if (revision !== null && !HF_REVISION_RE.test(revision)) return null;
-  if (parts.some((part) => part === "." || part === ".." || part.includes("/") || part.includes("\\"))) return null;
-  const rest = parts.slice(4).join("/");
-  if (kind === "tree") return { repo, revision, file: null, ...(rest ? { folder: rest } : {}) };
-  const file = rest && /\.gguf$/i.test(rest) ? rest : null;
-  if (file && !SAFE_REPO_PATH_RE.test(file)) return null;
-  return { repo, revision, file };
-}
-
 interface RepoFile {
   path: string;
   size: number;
   sha256: string;
-}
-
-async function hfJson(url: string, fetchImpl: typeof fetch, signal?: AbortSignal): Promise<{ body: unknown; next: string | null }> {
-  let response: Response;
-  try {
-    response = await fetchImpl(url, { headers: { Accept: "application/json" }, ...(signal ? { signal } : {}) });
-  } catch {
-    throw new CustomModelError("Cloudless couldn't reach Hugging Face. Check your internet connection.", 502);
-  }
-  if (response.status === 401 || response.status === 403 || response.status === 404) {
-    await response.body?.cancel().catch(() => undefined);
-    throw new CustomModelError("Hugging Face doesn't have a public model at that link. It may be private, gated, or misspelled.", 404);
-  }
-  if (!response.ok) {
-    await response.body?.cancel().catch(() => undefined);
-    throw new CustomModelError(`Hugging Face replied ${response.status}. Try again in a moment.`, 502);
-  }
-  const link = response.headers.get("link") ?? "";
-  const next = /<([^>]+)>;\s*rel="next"/.exec(link)?.[1] ?? null;
-  return { body: await response.json(), next: next && next.startsWith(`${HF_ORIGIN}/api/`) ? next : null };
 }
 
 async function listRepoFiles({ repo, folder }: HuggingFaceLink, revision: string, fetchImpl: typeof fetch, signal?: AbortSignal): Promise<RepoFile[]> {
@@ -496,6 +436,9 @@ async function inspectHuggingFaceLink(
   const files = await listRepoFiles(link, revision, fetchImpl, signal);
   const ggufFiles = files.filter((file) => !PROJECTOR_FILE_RE.test(file.path));
   if (ggufFiles.length === 0) {
+    if (["text-to-image", "image-to-image"].includes(String(info.pipeline_tag))) {
+      throw new CustomModelError("This picture repository has no GGUF model. For a complete SD 1.x or SDXL base checkpoint, paste the link to its .safetensors file.");
+    }
     throw new CustomModelError(link.folder
       ? "That folder has no GGUF model files. Choose a folder containing a .gguf model or paste a direct file link."
       : "That repo has no GGUF model files. Look for a version of the model whose name ends in -GGUF.");
@@ -539,6 +482,9 @@ async function inspectHuggingFaceLink(
   } catch (error) {
     if (error instanceof GgufError) throw new CustomModelError(error.message);
     throw new CustomModelError("Cloudless couldn't read the model's details from Hugging Face. Check your internet connection.", 502);
+  }
+  if (["text-to-image", "image-to-image"].includes(String(info.pipeline_tag)) && !meta.hasChatTemplate) {
+    throw new CustomModelError("This is a picture model. Cloudless has no verified combination of components for this version yet.");
   }
   const projector = pickProjector(chosen, files);
   const fileName = path.basename(chosen.path);
@@ -704,6 +650,7 @@ export class UserModelService {
       modelsDir: string;
       hardware: HardwareProfile;
       manager: UserModelManagerHooks;
+      pictureImports?: PictureImports;
       storageManager?: Pick<IStorageManager, "ensureSpaceForDownload"> & Required<Pick<IStorageManager, "setReservationReconciler" | "releaseDownloadBytes">>;
       fetchImpl?: typeof fetch;
       /** For tests: stands in for fs.copyFile. */
@@ -715,7 +662,7 @@ export class UserModelService {
   /** Loads saved models into the active catalog. Call before the model manager starts. */
   static async loadIntoCatalog(dataDir: string): Promise<number> {
     const models = await loadUserModels(dataDir);
-    setUserModels(models);
+    setUserModels(models.map(pictureImportHint));
     return models.length;
   }
 
@@ -734,6 +681,9 @@ export class UserModelService {
   }
 
   async inspect(request: CustomModelRequest, signal?: AbortSignal): Promise<CustomModelInspection> {
+    const picture = await this.options.pictureImports?.plan(request);
+    if (picture) return picture.inspection;
+    if (request.installedModelId) throw new CustomModelError("Cloudless couldn't match this installed file to a picture model.");
     const prepared = await this.prepare(request, signal);
     const inspection = { ...prepared.inspection };
     if (inspection.source === "user-file" && inspection.existingModelId &&
@@ -754,6 +704,10 @@ export class UserModelService {
 
   /** Adds the model: copies the file into Cloudless's models folder, or registers the link and starts the download. */
   async add(request: CustomModelRequest, signal?: AbortSignal): Promise<{ modelId: string; inspection: CustomModelInspection }> {
+    const pictures = this.options.pictureImports;
+    const picture = await pictures?.plan(request);
+    if (picture && pictures) return pictures.add(picture, request.pictureDownload);
+    if (request.installedModelId || request.pictureDownload) throw new CustomModelError("Check this picture model again before adding it.");
     const prepared = await this.prepare(request, signal);
     const { inspection, definition } = prepared;
     if (!definition) throw new CustomModelError(inspection.reasons[0] ?? "This model can't run on this computer.");
@@ -817,7 +771,7 @@ export class UserModelService {
       if (next === current) return;
       await mkdir(this.options.dataDir, { recursive: true });
       await saveUserModels(this.options.dataDir, next);
-      setUserModels(next);
+      setUserModels(next.map(pictureImportHint));
       await this.options.manager.syncCatalog();
     });
     registryWrites = run.catch(() => undefined);
