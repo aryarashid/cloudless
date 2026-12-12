@@ -1,5 +1,5 @@
 {
-  "github": { "repository": "aryarashid/cloudless", "tag": "v2.7.18" },
+  "github": { "repository": "aryarashid/cloudless", "tag": "v2.7.19" },
   "apple": { "storefront": "us", "id": 6840865350, "bundleId": "ai.cloudless.ios", "version": "1.0.3" },
   "googlePlay": { "storefront": "US", "id": "ai.cloudless.android", "public": false }
 }
