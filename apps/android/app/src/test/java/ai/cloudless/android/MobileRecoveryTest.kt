@@ -1,6 +1,10 @@
 package ai.cloudless.android
 
 import ai.cloudless.android.engine.ModelDownloader
+import ai.cloudless.android.engine.WebSearchIntent
+import ai.cloudless.android.models.ChatMessage
+import ai.cloudless.android.models.Conversation
+import ai.cloudless.android.models.MessageRole
 import ai.cloudless.android.models.MobileCatalog
 import ai.cloudless.android.storage.ChatStore
 import kotlinx.coroutines.launch
@@ -39,6 +43,10 @@ class MobileRecoveryTest {
             val first = ModelDownloader(store) { response(200, "abc", length = 6) }
             assertTrue(runCatching { first.download(model, null) {} }.isFailure)
             first.clearCacheSafely()
+            val usage = store.storageUsage(null)
+            assertEquals(0L, usage.cacheBytes)
+            assertEquals(3L, usage.downloadBytes)
+            assertEquals(3L, usage.modelStorageBytes)
             val reopened = ChatStore(root)
             assertEquals("abc", reopened.partialFile(model).readText())
             val wrongRange = ModelDownloader(reopened) { response(206, "xx", "bytes 4-5/6") }
@@ -111,6 +119,35 @@ class MobileRecoveryTest {
                 job.cancel()
             }
         }
+    }
+
+    @Test fun oneTimeSearchCountsVisibleCharactersAndTrimsWhitespace() {
+        val query = "👍🏽".repeat(WebSearchIntent.maxQueryLength)
+        assertEquals(WebSearchIntent.maxQueryLength, WebSearchIntent.queryLength("  $query  "))
+        assertEquals(WebSearchIntent.maxQueryLength + 1, WebSearchIntent.queryLength(query + "a"))
+        assertEquals(0, WebSearchIntent.queryLength("   "))
+    }
+
+    @Test fun failedHistoryWriteDefersPictureRemovalUntilRetry() = fixtureStore { store, root ->
+        val picture = store.picturesDir.resolve("photo.png").apply { writeBytes(byteArrayOf(1, 2, 3)) }
+        val message = ChatMessage(role = MessageRole.ASSISTANT, content = "Photo", pictureFile = picture.name)
+        val chats = listOf(Conversation(messages = listOf(message)))
+        val destination = root.resolve("conversations.json")
+        assertTrue(destination.mkdir())
+        assertTrue(runCatching { store.saveConversations(emptyList(), listOf(message)) }.isFailure)
+        assertTrue(picture.exists())
+        val exported = JSONObject(store.exportArchive(chats).decodeToString())
+        assertEquals("AQID", exported.getJSONObject("pictures").getString(picture.name))
+        assertTrue(destination.delete())
+        store.saveConversations(emptyList())
+        assertFalse(picture.exists())
+    }
+
+    @Test fun deletingAChatKeepsPicturesStillReferencedByAnotherChat() = fixtureStore { store, _ ->
+        val picture = store.picturesDir.resolve("shared.png").apply { writeBytes(byteArrayOf(1)) }
+        val message = ChatMessage(role = MessageRole.ASSISTANT, content = "Photo", pictureFile = picture.name)
+        store.saveConversations(listOf(Conversation(messages = listOf(message))), listOf(message))
+        assertTrue(picture.exists())
     }
 
     @Test fun portableArchivePreservesPicturesAndRollsBackFailedImport() = fixtureStore { store, root ->

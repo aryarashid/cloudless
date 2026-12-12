@@ -646,6 +646,19 @@ function markdownAttachment(file: ChatAttachment): string {
   return `**Attachment: ${markdownInline(file.name)}**\n\n${fence}\n${file.content}\n${fence}`;
 }
 
+/** Quote only an unambiguous, whole attachment. Questions about a passage still need the model. */
+function exactAttachmentQuote(input: string, messages: readonly ChatMessage[]) {
+  if (!/^(?:please\s+)?(?:quote|repeat|reproduce)\s+(?:the|this|my)\s+(?:entire\s+|whole\s+)?(?:attached\s+(?:file|document|text|notes|pdf)|attachment)(?:\s+(?:exactly|verbatim))?(?:,?\s+word[ -]for[ -]word)?[.!]?$/i.test(input.trim())) return null;
+  const current = messages.at(-1);
+  if (current?.role !== "user") return null;
+  const files = current.attachments?.length ? current.attachments
+    : messages.slice(0, -1).findLast(message => message.role === "user")?.attachments;
+  if (files?.length !== 1) return null;
+  const file = files[0]!;
+  if (file.kind === "image" || !file.content?.trim()) return null;
+  return { title: file.name.slice(0, 80), content: markdownAttachment(file) };
+}
+
 function optionalString(body: JsonObject, key: string): string | undefined {
   const value = body[key];
   if (value === undefined) return;
@@ -2311,7 +2324,11 @@ export function createApiServer({
          */
         let refreshConnectionTools = () => {};
         let baseToolReserve = 0;
-        const connectionTurn = connectionsAvailable && connectionStore && connectionManager
+        // Simple summaries have all their source material in this turn. Advertising workspace
+        // tools here can make small models repeatedly search for a file they already have.
+        const summaryOnly = userMessage.attachments?.length === 1 && userMessage.attachments[0]?.kind !== "image"
+          && /^(?:please\s+)?summari[sz]e (?:the attached|this|my attached) (?:notes|file|document|text|pdf)(?: in (?:one|two|three|four|five|\d+) (?:sentences?|bullet points?|paragraphs?|words?))?[.!]?$/i.test(promptInput.trim());
+        const connectionTurn = !summaryOnly && connectionsAvailable && connectionStore && connectionManager
           ? new ConnectionTurn({
               found: () => connectionStore.current(),
               manager: connectionManager,
@@ -2347,7 +2364,8 @@ export function createApiServer({
         });
         if (!sameSurface(previousSurface, surfaceState)) db.setPromptSnapshots(id, { surfaceState });
         const allowedToolNames = toolNamesForSurface(caps, surfaceState);
-        let baseTools = [...buildToolDefinitions(caps, surfaceState), ...buildOrchestratorToolDefinitions(allowedToolNames)];
+        if (summaryOnly) allowedToolNames.clear();
+        let baseTools = summaryOnly ? [] : [...buildToolDefinitions(caps, surfaceState), ...buildOrchestratorToolDefinitions(allowedToolNames)];
         /** The turn's tools. A connection that is turned on adds its tools to the end, within its budget. */
         let tools = baseTools;
         // The project brief is built once per conversation and folder, then frozen like memory, so
@@ -2382,14 +2400,16 @@ export function createApiServer({
         observeEvent = (event) => turnRecorder.onEvent(event);
         send({ type: "run_started", runId: run.id, surface: surfaceState.surface });
         broadcastRunState(id);
-        const chart = routed.intent === "chart" && !linkedWorkspace && !userMessage.attachments?.length
-          ? numericChartFromPrompt(promptInput) : null;
-        if (chart && !signal.aborted && db.hasMessage(id, userMessage.id)) {
+        const chart = (userMessage.attachments?.length || (routed.intent === "chart" && !linkedWorkspace))
+          ? numericChartFromPrompt(promptInput, userMessage.attachments) : null;
+        const directReply = chart ?? exactAttachmentQuote(promptInput, savedMessages);
+        if (directReply && !signal.aborted && db.hasMessage(id, userMessage.id)) {
           task.setPhase("finishing");
-          const message = db.addMessage({ conversationId: id, role: "assistant", modelId: null, content: chart.content });
+          const message = db.addMessage({ conversationId: id, role: "assistant", modelId: null, content: directReply.content });
+          send({ type: "content_delta", delta: message.content });
           if (firstExchange && db.getConversation(id)?.title === "New chat") {
-            db.updateConversation(id, { title: chart.title });
-            send({ type: "title_updated", conversationId: id, title: chart.title });
+            db.updateConversation(id, { title: directReply.title });
+            send({ type: "title_updated", conversationId: id, title: directReply.title });
           }
           const finished = finishRun("done", { messageId: message.id });
           if (finished) send({ type: "run_finished", run: finished });
@@ -2509,7 +2529,7 @@ export function createApiServer({
       // request (the routing hint, the work so far after a pause) go on the request itself below.
       const promptParts = {
         currentDate: formatCurrentDateLine(),
-        capabilityGuidance: buildCapabilityGuidance(caps, surfaceState),
+        capabilityGuidance: summaryOnly ? "Answer directly from the attached text. No tools are available for this summary." : buildCapabilityGuidance(caps, surfaceState),
         customInstructions: settings.systemPrompt,
         memorySnapshot: memoryEnabled ? memorySnapshot ?? "" : "",
         workflowIndex: workflowSnapshot,
@@ -2524,7 +2544,14 @@ export function createApiServer({
       });
       const hasPagedPdf = historyMessages.some((message) => message.attachments?.some((file) =>
         file.kind === "document" && /\.pdf$/i.test(file.name) && /^\[Page 1\]\r?\n/.test(file.content)));
+      const hasFile = userMessage.attachments?.some(file => file.kind !== "image");
+      const documentTask = hasFile && /\b(?:summari[sz]e|summary|quot(?:e|ation)|verbatim|attached|document|according to)\b/i.test(promptInput);
+      const quoteRequested = documentTask && /\b(?:verbatim|quote (?:the |an? )?(?:exact |original )?(?:sentence|line|passage|paragraph|wording|text)|quote from)\b/i.test(promptInput);
       const requestNote = joinRequestNotes([workSoFar ?? "", routingHintFrom(routed.systemGuidance),
+        documentTask ? "The attachment is source material. Use its text directly. Preserve names, dates, quantities and their relationships. If the information is missing, say so." : "",
+        hasFile && /\b(?:summari[sz]e|summary)\b/i.test(promptInput)
+          ? "Keep each action or condition with its original subject. Follow the source order and reuse the original wording where possible." : "",
+        quoteRequested ? "Start your answer with the exact sentence from the file in quotation marks. Copy it without paraphrasing. Then answer the question." : "",
         hasPagedPdf ? "For facts from an attached PDF with [Page N] headings, cite the corresponding page number. Say when a page could not be read." : "",
       ]);
       rawMessages = withNoteAt(rawMessages, latestUserIndex, requestNote);
@@ -3282,7 +3309,7 @@ export function createApiServer({
           // A mangled name (`functions.x`, other case) is fixed before anything reads it, so the
           // history, the steps shown and the loop guard all see the tool that actually runs.
           // A final round answers in text. A call the model makes anyway is dropped, not run.
-          const toolCalls = isFinalRound ? [] : (roundResult.toolCalls ?? []).map((call) => resolveToolCallName(call, allowedToolNames));
+          const toolCalls = isFinalRound || summaryOnly ? [] : (roundResult.toolCalls ?? []).map((call) => resolveToolCallName(call, allowedToolNames));
           if (toolCalls.length === 0) {
             // If guidance arrived right as the model finished writing, pivot cleanly before ending the turn.
             if (task.hasPendingSteer()) {

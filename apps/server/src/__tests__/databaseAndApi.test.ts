@@ -140,6 +140,15 @@ describe("CloudlessDatabase", () => {
     expect(db.listConversations().map(c => c.id)).toEqual([b.id]);
   });
 
+  it("keeps the same sidebar preview for long documents and whitespace-heavy tables", () => {
+    const a = db.createConversation(modelId);
+    const contents = ["Notes   from today.\n".repeat(2500), "Heading" + "\t\n".repeat(2000) + "Table   entries ".repeat(40), " ".repeat(1800) + "End"];
+    for (const [index, content] of contents.entries()) {
+      db.addMessage(message(a.id, String(index), content, index + 1));
+      expect(db.listConversations()[0]?.lastMessagePreview).toBe(content.replace(/\s+/g, " ").trim().slice(0, 160));
+    }
+  });
+
   it("truncates a message history without affecting another conversation", () => {
     const a = db.createConversation(modelId);
     const b = db.createConversation(modelId);

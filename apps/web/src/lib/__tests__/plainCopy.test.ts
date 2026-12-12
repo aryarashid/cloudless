@@ -18,7 +18,8 @@ import { SetupView } from "../../components/setup/SetupView";
 import { footerLine } from "../../components/sidebar/Sidebar";
 import { workflowSavedToast } from "../../components/workflows/SaveWorkflowModal";
 import { parseUnifiedDiff } from "../diff";
-import { downloadDetail } from "../models";
+import { ImagePlaceholder } from "../../components/chat/GeneratedImages";
+import { downloadDetail, pictureSetupLabel } from "../models";
 
 const JARGON = /workbench|cloudless-chart|subagent|swarm|tool call|inference|llama\.cpp|gguf|\bmlx\b/i;
 
@@ -171,6 +172,32 @@ it("still offers the faster setup in plain words, and keeps the engine choice un
   const advanced = computer(ENGINE, { localApiEnabled: true });
   expect(advanced).toContain("Apple MLX");
   expect(advanced).toContain("Engine preference");
+});
+
+it("indicates when pictures are ready or need a download before generating", () => {
+  expect(pictureSetupLabel(undefined)).toBeUndefined();
+  expect(pictureSetupLabel(SWIFT)).toBe("Swift Studio · Ready on this computer");
+  const partial = { ...SWIFT, totalBytes: 2 ** 30, downloadedBytes: 2 ** 29 };
+  expect(pictureSetupLabel({ ...partial, status: "not_installed" })).toContain("resume downloading Swift Studio (512 MB left)");
+  expect(pictureSetupLabel({ ...partial, status: "error" })).toContain("Send to retry (512 MB left)");
+  expect(pictureSetupLabel({ ...partial, status: "downloading" })).toContain("512 MB of 1.0 GB");
+});
+
+it("shows elapsed time without claiming zero percent while picture progress is unknown", () => {
+  const progress = {
+    stage: "downloading_model" as const,
+    modelName: "Swift Studio",
+    startedAt: Date.now() - 65_000,
+    detail: "Preparing the download",
+    progress: null,
+  };
+  const html = renderToStaticMarkup(createElement(ImagePlaceholder, { progress }));
+  expect(html).toContain("Downloading picture model");
+  expect(html).toContain("1m 05s elapsed");
+  expect(html).not.toContain('role="progressbar"');
+  const measured = renderToStaticMarkup(createElement(ImagePlaceholder, { progress: { ...progress, progress: 0.4 } }));
+  expect(measured).toContain('role="progressbar"');
+  expect(measured).toContain("40%");
 });
 
 it("lists picture models with their licence as a link and the line the licence asks for", () => {

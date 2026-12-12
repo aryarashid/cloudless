@@ -63,6 +63,8 @@ data class CloudlessUiState(
     val isGenerating: Boolean = false,
     val searchingMessageId: String? = null,
     val activeError: String? = null,
+    val historySaveFailed: Boolean = false,
+    val settingsSaveFailed: Boolean = false,
     val settings: PersistedSettings = PersistedSettings(),
     val storageUsage: StorageUsageSnapshot = StorageUsageSnapshot(0, 0, 0, 8L * 1_073_741_824L, 0),
     val deviceRamGB: Int = 8,
@@ -218,12 +220,17 @@ class CloudlessViewModel(application: Application) : AndroidViewModel(applicatio
                     }
                 }
                 val state = _state.value
+                check(!state.isGenerating) { "Wait for the current reply to finish before restoring chats." }
                 val added = store.restoreArchive(bytes, state.conversations)
                 if (added.isNotEmpty()) {
-                    _state.update { it.copy(conversations = added + it.conversations, storageUsage = store.storageUsage(it.settings.storageLimitGB)) }
+                    _state.update { it.copy(conversations = added + it.conversations, historySaveFailed = false, storageUsage = store.storageUsage(it.settings.storageLimitGB)) }
                     selectConversation(added.first().id)
                 }
-                onDone(if (added.isEmpty()) "These chats are already on this device." else "Restored ${added.size} chat(s).")
+                onDone(when (added.size) {
+                    0 -> "These chats are already on this device."
+                    1 -> "Restored 1 chat."
+                    else -> "Restored ${added.size} chats."
+                })
             } catch (error: Exception) { onDone(error.localizedMessage ?: "Could not restore chats.") }
         }
     }
@@ -260,14 +267,22 @@ class CloudlessViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
+    private fun saveHistory(conversations: List<Conversation>, removed: List<ChatMessage> = emptyList()) {
+        val result = runCatching { store.saveConversations(conversations, removed) }
+        _state.update { it.copy(historySaveFailed = result.isFailure) }
+    }
+
+    fun retryHistorySave() {
+        saveHistory(_state.value.conversations)
+    }
+
     fun deleteConversation(id: String) {
         val deletingActive = _state.value.activeConversationId == id
         if (deletingActive) stopGeneration()
         drafts.clear(id)
         val removed = _state.value.conversations.firstOrNull { it.id == id }
         val updated = _state.value.conversations.filterNot { it.id == id }
-        store.saveConversations(updated)
-        removed?.let { store.deletePictures(it.messages) }
+        saveHistory(updated, removed?.messages.orEmpty())
         _state.update {
             it.copy(
                 conversations = updated,
@@ -280,14 +295,16 @@ class CloudlessViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun setWebSearchEnabled(enabled: Boolean) = updateSettings { it.copy(webSearchEnabled = enabled) }
 
+    fun retrySettingsSave() = updateSettings { it }
+
     fun setAppearance(pref: AppearancePreference) = updateSettings { it.copy(appearance = pref) }
     fun setStorageLimit(gb: Int?) = updateSettings { it.copy(storageLimitGB = gb) }
 
     private fun updateSettings(transform: (PersistedSettings) -> PersistedSettings) {
         val next = transform(_state.value.settings)
-        store.saveSettings(next)
+        val saved = runCatching { store.saveSettings(next) }.isSuccess
         _state.update {
-            it.copy(settings = next, storageUsage = store.storageUsage(next.storageLimitGB))
+            it.copy(settings = next, settingsSaveFailed = !saved, storageUsage = store.storageUsage(next.storageLimitGB))
         }
     }
 
@@ -321,45 +338,38 @@ class CloudlessViewModel(application: Application) : AndroidViewModel(applicatio
                 )
             )
         }
-        val job = viewModelScope.launch {
+        val job = viewModelScope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
             try {
                 downloader.download(model, storageLimitGB = _state.value.settings.storageLimitGB) { progress ->
                     if (downloadJobs[model.id]?.first == attemptId) {
                         _state.update { s -> s.copy(activeDownloads = s.activeDownloads + (model.id to progress)) }
                     }
                 }
-                if (downloadJobs[model.id]?.first == attemptId) {
-                    _state.update { s ->
-                        s.copy(
-                            activeDownloads = s.activeDownloads - model.id,
-                            installedModelIds = store.installedModelIds(),
-                            storageUsage = store.storageUsage(s.settings.storageLimitGB)
-                        )
-                    }
-                }
             } catch (_: CancellationException) {
-                if (downloadJobs[model.id]?.first == attemptId) {
-                    _state.update { s -> s.copy(activeDownloads = s.activeDownloads - model.id) }
-                }
+                // The partial file stays available to resume.
             } catch (e: Throwable) {
                 if (downloadJobs[model.id]?.first == attemptId) {
                     _state.update { s ->
-                        s.copy(
-                            activeDownloads = s.activeDownloads - model.id,
-                            downloadErrors = s.downloadErrors + (model.id to (e.message ?: "Download failed.")),
-                            storageUsage = store.storageUsage(s.settings.storageLimitGB)
-                        )
+                        s.copy(downloadErrors = s.downloadErrors + (model.id to (e.message ?: "Download failed.")))
                     }
                 }
             } finally {
                 if (downloadJobs[model.id]?.first == attemptId) {
                     downloadJobs.remove(model.id)
-                    _state.update { s -> s.copy(pausedDownloads = partialDownloads(), pictureModelInstalled = store.isModelInstalled(PictureCatalog.pocketStudio),
-                        storageUsage = store.storageUsage(s.settings.storageLimitGB)) }
+                    _state.update { s ->
+                        s.copy(
+                            activeDownloads = s.activeDownloads - model.id,
+                            installedModelIds = store.installedModelIds(),
+                            pausedDownloads = partialDownloads(),
+                            pictureModelInstalled = store.isModelInstalled(PictureCatalog.pocketStudio),
+                            storageUsage = store.storageUsage(s.settings.storageLimitGB)
+                        )
+                    }
                 }
             }
         }
         downloadJobs[model.id] = attemptId to job
+        job.start()
     }
 
     fun cancelDownload(model: MobileModelDefinition) {
@@ -405,8 +415,7 @@ class CloudlessViewModel(application: Application) : AndroidViewModel(applicatio
         if (removed != null) trimmedMsgs.removeAt(trimmedMsgs.lastIndex)
         if (trimmedMsgs.lastOrNull()?.id == lastUser.id) trimmedMsgs.removeAt(trimmedMsgs.lastIndex)
         val updated = cur.conversations.map { if (it.id == conv.id) it.copy(messages = trimmedMsgs) else it }
-        store.saveConversations(updated)
-        removed?.let { store.deletePictures(listOf(it)) }
+        saveHistory(updated, listOfNotNull(removed))
         _state.update { it.copy(conversations = updated) }
         sendPrompt(lastUser.content)
     }
@@ -466,7 +475,7 @@ class CloudlessViewModel(application: Application) : AndroidViewModel(applicatio
                 )
             ) + cur.conversations
         }
-        store.saveConversations(nextConvs)
+        saveHistory(nextConvs)
 
         val turns = inferenceHistory((existing?.messages ?: emptyList()) + userMsg)
         val contextTokens = phoneContextTokens(chosen, ramGB)
@@ -566,7 +575,7 @@ class CloudlessViewModel(application: Application) : AndroidViewModel(applicatio
                         if (c.id == convId) c.copy(messages = dropEmptyAssistantMessage(c.messages, assistantId)) else c
                     })
                 }
-                store.saveConversations(_state.value.conversations)
+                saveHistory(_state.value.conversations)
                 if (activeGenerationId == generationId) {
                     activeGenerationId = null
                     generationJob = null
@@ -606,7 +615,7 @@ class CloudlessViewModel(application: Application) : AndroidViewModel(applicatio
             createdAtMs = now
         )
         val nextConvs = appendTurn(cur, existing, convId, text, userMsg, assistantMsg, now)
-        store.saveConversations(nextConvs)
+        saveHistory(nextConvs)
 
         activeGenerationId = generationId
         val composerText = composerTextAfterSend(drafts, cur.activeConversationId, convId, cur.composerText, overrideText)
@@ -672,7 +681,7 @@ class CloudlessViewModel(application: Application) : AndroidViewModel(applicatio
                         pictureWork = if (s.pictureWork?.messageId == assistantId) null else s.pictureWork
                     )
                 }
-                store.saveConversations(_state.value.conversations)
+                saveHistory(_state.value.conversations)
                 if (activeGenerationId == generationId) {
                     activeGenerationId = null
                     generationJob = null

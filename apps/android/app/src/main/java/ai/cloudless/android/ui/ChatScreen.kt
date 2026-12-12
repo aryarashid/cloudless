@@ -89,6 +89,10 @@ import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -101,6 +105,7 @@ import ai.cloudless.android.engine.DownloadPhase
 import ai.cloudless.android.engine.WebSearchIntent
 import ai.cloudless.android.engine.WebSource
 import ai.cloudless.android.models.ChatMessage
+import ai.cloudless.android.models.formatBytes
 import ai.cloudless.android.models.CloudlessChartParser
 import ai.cloudless.android.models.Conversation
 import ai.cloudless.android.models.MessageRole
@@ -187,6 +192,19 @@ fun ChatScreen(
                     )
                 } else {
                     EmptyState(state, vm)
+                }
+            }
+
+            if (state.historySaveFailed) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp)
+                        .semantics { liveRegion = LiveRegionMode.Polite },
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Chats not saved. Free up space and retry, or export your chats in Settings.",
+                        modifier = Modifier.weight(1f), fontSize = 13.sp, color = palette.inkPrimary)
+                    TextButton(onClick = vm::retryHistorySave) { Text("Retry") }
+                    TextButton(onClick = { vm.setShowSettings(true) }) { Text("Settings") }
                 }
             }
 
@@ -350,12 +368,17 @@ private fun SetupCard(state: CloudlessUiState, vm: CloudlessViewModel) {
                     trackColor = palette.surfaceElevated,
                     modifier = Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(3.dp))
                 )
-                Row(horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
+                Row(horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth()) {
                     val label = if (progress.phase == DownloadPhase.VERIFYING) "Verifying download..." else "${(progress.fraction * 100).toInt()}% downloaded"
                     Text(label, fontSize = 11.sp, color = palette.inkSecondary)
-                    Text("Pause", fontSize = 11.sp, fontWeight = FontWeight.Medium, color = palette.inkSecondary, modifier = Modifier.clickable { vm.cancelDownload(starter) })
+                    TextButton(onClick = { vm.cancelDownload(starter) }) { Text("Pause") }
                 }
             } else {
+                state.pausedDownloads[starter.id]?.let { bytes ->
+                    Text("${formatBytes(bytes)} saved, ${formatBytes((starter.sizeBytes - bytes).coerceAtLeast(0L))} left",
+                        fontSize = 12.sp, color = palette.inkSecondary)
+                }
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
                     Button(
                         onClick = { vm.startDownload(starter) },
@@ -737,6 +760,9 @@ private fun ComposerBar(state: CloudlessUiState, vm: CloudlessViewModel) {
     var searchOnceShown by remember(state.activeConversationId) { mutableStateOf(false) }
     var oneTimeQuery by remember { mutableStateOf("") }
     if (searchOnceShown) {
+        val length = remember(oneTimeQuery) { WebSearchIntent.queryLength(oneTimeQuery) }
+        val limit = WebSearchIntent.maxQueryLength
+        val tooLong = length > limit
         androidx.compose.material3.AlertDialog(
             onDismissRequest = { searchOnceShown = false },
             title = { Text("Search DuckDuckGo once?") },
@@ -744,11 +770,14 @@ private fun ComposerBar(state: CloudlessUiState, vm: CloudlessViewModel) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("DuckDuckGo receives this query. Cloudless may open result pages and uses them in this reply.")
                     OutlinedTextField(value = oneTimeQuery, onValueChange = { oneTimeQuery = it },
-                        label = { Text("Search query") })
+                        label = { Text("Search query") }, maxLines = 4, isError = tooLong,
+                        supportingText = {
+                            Text(if (tooLong) "Shorten the query to $limit characters. Currently $length." else "$length of $limit characters")
+                        })
                 }
             },
             confirmButton = {
-                TextButton(enabled = oneTimeQuery.isNotBlank() && oneTimeQuery.length <= WebSearchIntent.maxQueryLength, onClick = {
+                TextButton(enabled = length > 0 && !tooLong && !state.isGenerating, onClick = {
                     val query = oneTimeQuery.trim()
                     searchOnceShown = false
                     vm.sendPrompt(if (state.composerText.isBlank()) query else null, searchOnce = query)
@@ -788,7 +817,7 @@ private fun ComposerBar(state: CloudlessUiState, vm: CloudlessViewModel) {
                 horizontalArrangement = Arrangement.SpaceBetween,
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Box {
+                Box(modifier = Modifier.weight(1f)) {
                     val selectedRole = when (val sel = state.modelSelection) {
                         ModelSelection.Auto -> null
                         is ModelSelection.Specific -> MobileCatalog.model(sel.modelId)?.role
@@ -797,7 +826,7 @@ private fun ComposerBar(state: CloudlessUiState, vm: CloudlessViewModel) {
                         shape = RoundedCornerShape(999.dp),
                         color = palette.canvas,
                         border = BorderStroke(1.dp, palette.hairline),
-                        modifier = Modifier.clickable { menuExpanded = true }
+                        modifier = Modifier.clickable(role = Role.Button, onClickLabel = "Choose model") { menuExpanded = true }
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -805,7 +834,7 @@ private fun ComposerBar(state: CloudlessUiState, vm: CloudlessViewModel) {
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
                         ) {
                             RoleGlyph(role = selectedRole, size = 13.dp)
-                            Text(state.modelSelection.displayName(), fontSize = 12.sp, fontWeight = FontWeight.Medium, color = palette.inkPrimary)
+                            Text(state.modelSelection.displayName(), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false), fontSize = 12.sp, fontWeight = FontWeight.Medium, color = palette.inkPrimary)
                             Icon(Icons.Outlined.KeyboardArrowDown, contentDescription = null, tint = palette.inkMuted, modifier = Modifier.size(14.dp))
                         }
                     }
@@ -838,8 +867,11 @@ private fun ComposerBar(state: CloudlessUiState, vm: CloudlessViewModel) {
                     }
                 }
 
-                TextButton(enabled = !state.isGenerating, onClick = {
-                    oneTimeQuery = state.composerText.take(WebSearchIntent.maxQueryLength)
+                TextButton(modifier = Modifier.semantics {
+                    contentDescription = if (state.settings.webSearchEnabled) "Automatic web search on. Edit a one-time search"
+                        else "Local only. Edit a one-time web search"
+                }, enabled = !state.isGenerating, onClick = {
+                    oneTimeQuery = state.composerText.trim()
                     searchOnceShown = true
                 }) { Text(if (state.settings.webSearchEnabled) "Auto web" else "Local only") }
 

@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const dictation = vi.hoisted(() => ({
   support: "local" as const,
+  setupDetail: "Downloads a 57 MB model on first use.",
   starting: false,
   listening: false,
   transcribing: true,
@@ -68,6 +69,8 @@ describe("dictation button while a recording is transcribing", () => {
   it("reads as busy, ignores clicks, and keeps its tooltip", () => {
     const button = container.querySelector<HTMLButtonElement>('button[aria-label="Transcribing voice"]')!;
     expect(button).not.toBeNull();
+    expect(button.getAttribute("aria-description")).toBe(dictation.setupDetail);
+    expect(container.textContent).toContain("Preparing local dictation");
     expect(button.getAttribute("aria-disabled")).toBe("true");
     // Base UI drops the tooltip when the trigger gets `disabled`; it must stay on so the hint can show.
     expect(button.hasAttribute("data-trigger-disabled")).toBe(false);

@@ -15,6 +15,53 @@ private struct ChatArchiveDocument: FileDocument {
     }
 }
 
+private struct SearchOnceSheet: View {
+    let vm: CloudlessViewModel
+    @Environment(\.dismiss) private var dismiss
+    @State private var oneTimeQuery: String
+
+    init(vm: CloudlessViewModel) {
+        self.vm = vm
+        _oneTimeQuery = State(initialValue: vm.composerText.trimmingCharacters(in: .whitespacesAndNewlines))
+    }
+
+    var body: some View {
+        let query = oneTimeQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        let limit = WebSearchIntent.maxQueryLength
+        let overLimit = query.count > limit
+        return NavigationStack {
+            Form {
+                Section {
+                    TextField("Search query", text: $oneTimeQuery, axis: .vertical)
+                        .lineLimit(2...5)
+                        .accessibilityLabel("Search query")
+                } header: {
+                    Text("Search DuckDuckGo once?")
+                } footer: {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text(overLimit ? "Shorten the query to \(limit) characters. Currently \(query.count)." : "\(query.count) of \(limit) characters")
+                            .foregroundStyle(overLimit ? Color.red : Color.secondary)
+                        Text("DuckDuckGo receives this query. Cloudless may open result pages and uses them in this reply.")
+                    }
+                }
+                Button("Search once") {
+                    dismiss()
+                    vm.sendPrompt(vm.composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? query : nil, searchOnce: query)
+                }
+                .disabled(query.isEmpty || overLimit || vm.isGenerating)
+            }
+            .navigationTitle("Review search")
+            .inlineNavigationTitle()
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
+    }
+}
+
 public struct ChatView: View {
     @Bindable var vm: CloudlessViewModel
     @FocusState private var composerFocused: Bool
@@ -23,7 +70,6 @@ public struct ChatView: View {
     @Environment(\.requestReview) private var requestReview
     @State private var scheduledReview: UUID?
     @State private var searchOnceShown = false
-    @State private var oneTimeQuery = ""
     @State private var exportingArchive = false
     @State private var importingArchive = false
     @State private var archiveDocument: ChatArchiveDocument?
@@ -89,7 +135,7 @@ public struct ChatView: View {
                 let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
                 guard size <= ChatStore.maximumArchiveBytes else { throw ChatStore.ArchiveError.tooLarge }
                 let count = try vm.restoreChatArchive(Data(contentsOf: url, options: .mappedIfSafe))
-                archiveNotice = count == 0 ? "These chats are already on this device." : "Restored \(count) chat(s)."
+                archiveNotice = count == 0 ? "These chats are already on this device." : (count == 1 ? "Restored 1 chat." : "Restored \(count) chats.")
             } catch { archiveNotice = error.localizedDescription }
         }
         .alert("Chat archive", isPresented: Binding(get: { archiveNotice != nil }, set: { if !$0 { archiveNotice = nil } })) {
@@ -412,9 +458,15 @@ public struct ChatView: View {
                     .foregroundStyle(CloudlessTheme.inkSecondary)
             }
 
+            if activeProgress == nil, let bytes = vm.pausedDownloads[starter.id] {
+                Text("\(formatBytes(bytes)) saved, \(formatBytes(max(0, starter.sizeBytes - bytes))) left")
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(CloudlessTheme.inkSecondary)
+            }
             if let progress = activeProgress {
                 VStack(alignment: .leading, spacing: 6) {
                     ProgressView(value: progress.fraction)
+                        .accessibilityLabel("Downloading \(starter.displayName)")
                         .tint(CloudlessTheme.accent)
                     HStack {
                         Text(progress.phase == .verifying ? "Verifying download..." : "\(Int(progress.fraction * 100))% downloaded")
@@ -422,7 +474,9 @@ public struct ChatView: View {
                             .foregroundStyle(CloudlessTheme.inkSecondary)
                         Spacer()
                         Button("Pause") { vm.cancelDownload(starter) }
-                            .font(.caption2.weight(.medium))
+                            .font(.callout.weight(.medium))
+                            .frame(minHeight: 44)
+                            .accessibilityLabel("Pause download")
                             .foregroundStyle(CloudlessTheme.inkSecondary)
                     }
                 }
@@ -577,7 +631,6 @@ public struct ChatView: View {
                 HStack(spacing: 10) {
                     modelPickerMenu
                     Button {
-                        oneTimeQuery = String(vm.composerText.prefix(WebSearchIntent.maxQueryLength))
                         searchOnceShown = true
                     } label: {
                         Label(vm.settings.webSearchEnabled ? "Auto web" : "Local only", systemImage: "globe")
@@ -585,16 +638,8 @@ public struct ChatView: View {
                     }
                     .accessibilityHint("Edit a query and search DuckDuckGo once")
                     .disabled(vm.isGenerating)
-                    .alert("Search DuckDuckGo once?", isPresented: $searchOnceShown) {
-                        TextField("Search query", text: $oneTimeQuery)
-                        Button("Search once") {
-                            let query = oneTimeQuery.trimmingCharacters(in: .whitespacesAndNewlines)
-                            vm.sendPrompt(vm.composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? query : nil, searchOnce: query)
-                        }
-                        .disabled(oneTimeQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || oneTimeQuery.count > WebSearchIntent.maxQueryLength)
-                        Button("Cancel", role: .cancel) {}
-                    } message: {
-                        Text("DuckDuckGo receives this query. Cloudless may open result pages and uses them in this reply.")
+                    .sheet(isPresented: $searchOnceShown) {
+                        SearchOnceSheet(vm: vm)
                     }
 
                     Spacer()

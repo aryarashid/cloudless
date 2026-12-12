@@ -1,10 +1,11 @@
 // @vitest-environment jsdom
-import type { AccelerationInfo, AppSettings, ModelState, SetupStatus, StorageSummary } from "@cloudless/shared";
+import type { AccelerationInfo, ChatMessage, AppSettings, ModelState, SetupStatus, StorageSummary } from "@cloudless/shared";
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { MessageBubble } from "../../components/chat/MessageBubble";
 import { ChatView, EmptyState } from "../../components/chat/ChatView";
 import { AppearanceTab, ComputerTab, ModelsTab, StorageTab } from "../../components/settings/SettingsModal";
 import { SetupView } from "../../components/setup/SetupView";
@@ -47,6 +48,54 @@ describe("responsive reflow, 200% text scaling, and empty-chat top-scroll regres
       root.unmount();
     });
     host.remove();
+  });
+
+  it("opens new-chat tools without sending a prompt or starting a picture download", async () => {
+    const onPick = vi.fn();
+    const onDocument = vi.fn();
+    const onPicture = vi.fn();
+    const onChooseFolder = vi.fn();
+    const props = {
+      onPick, onDocument, onPicture, onChooseFolder,
+      disabled: false, imageAvailable: true, imageReady: false, installedCount: 1,
+    };
+    await act(async () => root.render(createElement(EmptyState, props)));
+    for (const label of ["Read a document", "Make a picture", "Work in a folder"]) {
+      const button = Array.from(host.querySelectorAll("button")).find((item) => item.textContent === label)!;
+      await act(async () => button.click());
+    }
+    expect(onDocument).toHaveBeenCalledOnce();
+    expect(onPicture).toHaveBeenCalledOnce();
+    expect(onChooseFolder).toHaveBeenCalledOnce();
+    expect(onPick).not.toHaveBeenCalled();
+    await act(async () => root.render(createElement(EmptyState, { ...props, imageAvailable: false, onChooseFolder: undefined })));
+    expect(host.textContent).not.toContain("Make a picture");
+    expect(host.textContent).not.toContain("Work in a folder");
+    expect(host.textContent).toContain("Read a document");
+  });
+
+  it("opens a sent document as plain text and keeps missing contents noninteractive", async () => {
+    const content = "First line\n<b>This is part of the file</b>";
+    const message = {
+      role: "user",
+      content: "Summarize this",
+      attachments: [
+        { name: "invoice.pdf", kind: "document", content, size: 256 },
+        { name: "empty.txt", kind: "text", content: "", size: 0 },
+      ],
+    } as ChatMessage;
+    await act(async () => {
+      root.render(createElement(TooltipProvider, null, createElement(MessageBubble, { message })));
+    });
+    const trigger = host.querySelector<HTMLButtonElement>('button[aria-label="View text of invoice.pdf"]')!;
+    expect(trigger).toBeTruthy();
+    expect(host.querySelector('[aria-label="View text of empty.txt"]')).toBeNull();
+    expect(host.textContent).not.toContain(content);
+    await act(async () => trigger.click());
+    const preview = document.querySelector('[aria-label="Attachment text"]')!;
+    expect(preview.textContent).toBe(content);
+    expect(preview.querySelector("b")).toBeNull();
+    expect(document.querySelector('button[aria-label="Copy attachment text"]')).toBeTruthy();
   });
 
   it("keeps EmptyState safely top-aligned and starts an empty ChatView at scrollTop 0 instead of scrolling past the greeting", async () => {

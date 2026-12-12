@@ -2,6 +2,9 @@ import type { ChatAttachment, ChatMessage, ModelState } from "@cloudless/shared"
 import {
   ArrowDownIcon,
   FilePlus2Icon,
+  FileTextIcon,
+  FolderOpenIcon,
+  PaletteIcon,
   RotateCwIcon,
 } from "lucide-react";
 import {
@@ -89,8 +92,14 @@ export const STARTERS: readonly Starter[] = [
   },
 ];
 
+const starterActionClass =
+  "min-w-0 flex-1 flex-col gap-1 px-1.5 py-2 text-center text-sm text-balance leading-tight [overflow-wrap:anywhere] @min-[29rem]:flex-row @min-[29rem]:gap-2";
+
 export function EmptyState({
   onPick,
+  onDocument,
+  onPicture,
+  onChooseFolder,
   disabled,
   imageAvailable,
   imageReady,
@@ -100,6 +109,9 @@ export function EmptyState({
   onOpenModels,
 }: {
   onPick: (prompt: string, options?: SendOptions) => void;
+  onDocument?: () => void;
+  onPicture?: () => void;
+  onChooseFolder?: () => void;
   disabled: boolean;
   imageAvailable: boolean;
   imageReady: boolean;
@@ -152,9 +164,30 @@ export function EmptyState({
           </div>
         )}
 
+        {!disabled && onDocument && (
+          <div className="@container mt-5 flex gap-2">
+            <Button className={starterActionClass} onClick={onDocument} size="multiline" variant="outline">
+              <FileTextIcon aria-hidden="true" />
+              Read a document
+            </Button>
+            {imageAvailable && onPicture && (
+              <Button className={starterActionClass} onClick={onPicture} size="multiline" variant="outline">
+                <PaletteIcon aria-hidden="true" />
+                Make a picture
+              </Button>
+            )}
+            {onChooseFolder && (
+              <Button className={starterActionClass} onClick={onChooseFolder} size="multiline" variant="outline">
+                <FolderOpenIcon aria-hidden="true" />
+                Work in a folder
+              </Button>
+            )}
+          </div>
+        )}
+
         <ul
           aria-label="Example prompts"
-          className="mt-6 divide-y divide-border/70 border-border/70 border-y"
+          className="mt-5 divide-y divide-border/70 border-border/70 border-y"
         >
           {STARTERS.map((starter) => {
             const detail =
@@ -424,6 +457,8 @@ export interface ChatViewProps {
   onRetryLoad: () => void;
   /** Shows the folder's changes in the side panel, from the receipt under a reply. */
   onOpenChanges?: () => void;
+  /** Offered on a new chat until a folder is linked. */
+  onChooseFolder?: () => void;
   /** Opens Settings on the Models tab when no model is installed yet. */
   onOpenModels?: () => void;
 }
@@ -448,6 +483,7 @@ export function ChatView({
   onStop,
   onRetryLoad,
   onOpenChanges,
+  onChooseFolder,
   onOpenModels,
 }: ChatViewProps) {
   const { messages, stream } = session;
@@ -456,6 +492,8 @@ export function ChatView({
     focus: () => composer.current?.focus(),
     addFiles: (files) => composer.current?.addFiles(files),
     chooseScannedPdf: () => composer.current?.chooseScannedPdf(),
+    chooseDocument: () => composer.current?.chooseDocument(),
+    composePicture: () => composer.current?.composePicture(),
   }));
   const dragging = useFileDrop((files) => composer.current?.addFiles(files));
   const streaming = stream !== null;
@@ -635,6 +673,9 @@ export function ChatView({
               webAccess={webAccess}
               installedCount={installedCount}
               onOpenModels={onOpenModels}
+              onDocument={() => composer.current?.chooseDocument()}
+              onPicture={() => composer.current?.composePicture()}
+              onChooseFolder={onChooseFolder}
               onPick={(prompt, options) => void onSend(prompt, [], options)}
             />
           ) : (

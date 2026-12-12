@@ -176,6 +176,8 @@ export function dictationProblem(code: string): string | null {
 
 export interface Dictation {
   support: DictationSupport;
+  /** The engine reports the first-use download size before audio capture starts. */
+  setupDetail: string | null;
   /** Waiting for the microphone (a permission prompt, say). Typing or a second click cancels it. */
   starting: boolean;
   listening: boolean;
@@ -249,6 +251,7 @@ export function useDictation({
   onProblem: (message: string) => void;
 }): Dictation {
   const [support, setSupport] = useState<DictationSupport>("none");
+  const [setupDetail, setSetupDetail] = useState<string | null>(null);
   const [starting, setStarting] = useState(false);
   const [listening, setListening] = useState(false);
   const [transcribing, setTranscribing] = useState(false);
@@ -270,6 +273,7 @@ export function useDictation({
         try {
           const status = await api.getSpeechStatus(controller.signal);
           serverSpeechAvailable = Boolean(status.available || status.canInstall);
+          if (current) setSetupDetail(serverSpeechAvailable && !status.modelReady ? status.detail : null);
         } catch {
           serverSpeechAvailable = false;
         }
@@ -359,6 +363,7 @@ export function useDictation({
         .transcribeAudio(wav, spokenLanguage(), controller.signal)
         .then((result) => {
           if (controller.signal.aborted) return;
+          setSetupDetail(null);
           const spoken = result.text.trim();
           if (spoken) handlers.current.onText(spoken);
         })
@@ -467,5 +472,5 @@ export function useDictation({
   // Leaving the screen ends the session, so the microphone is never left on.
   useEffect(() => cancel, [cancel]);
 
-  return { support, starting, listening, transcribing, start, stop, cancel };
+  return { support, setupDetail, starting, listening, transcribing, start, stop, cancel };
 }

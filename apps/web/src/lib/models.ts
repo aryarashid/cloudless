@@ -1,5 +1,20 @@
 import { formatBytes, formatEta } from "@cloudless/shared";
-import type { ModelLicense, ModelRole, ModelState, SetupStatus } from "@cloudless/shared";
+import type { ImageModelState, ModelLicense, ModelRole, ModelState, SetupStatus } from "@cloudless/shared";
+
+export function pictureSetupLabel(model: ImageModelState | undefined): string | undefined {
+  if (!model) return undefined;
+  const name = model.definition.shortName || model.definition.displayName;
+  if (model.status === "installed") return `${name} · Ready on this computer`;
+  if (model.status === "verifying") return `Verifying ${name} on this computer`;
+  const total = model.totalBytes || model.definition.sizeBytes;
+  const size = formatBytes(total);
+  if (model.status === "downloading") return `Downloading ${name} · ${formatBytes(model.downloadedBytes)} of ${size}`;
+  const partial = model.downloadedBytes > 0 && model.downloadedBytes < total;
+  const amount = partial ? `${formatBytes(total - model.downloadedBytes)} left` : size;
+  if (model.status === "queued") return `${name} · Download queued (${amount})`;
+  if (model.status === "error") return `${name} download failed. Send to retry (${amount}).`;
+  return partial ? `Send to resume downloading ${name} (${amount}).` : `Send to download ${name} (${size}).`;
+}
 
 export const ROLE_ORDER: readonly ModelRole[] = ["fast", "balanced", "smart"];
 

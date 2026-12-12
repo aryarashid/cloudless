@@ -10,6 +10,8 @@ import { Spinner } from "~/components/ui/spinner";
 import { api, resolveApiUrl } from "~/lib/api";
 import type { ImageProgress } from "~/lib/chatStore";
 import { safeFileName, saveFile } from "~/lib/download";
+import { useElapsedSeconds } from "~/lib/hooks";
+import { formatElapsed } from "~/lib/runActivity";
 import { showError } from "~/lib/toast";
 import { cn, errorMessage } from "~/lib/utils";
 
@@ -17,9 +19,10 @@ import { cn, errorMessage } from "~/lib/utils";
 function formatPaintTime(milliseconds: number): string {
   const seconds = milliseconds / 1000;
   if (seconds < 10) return `${seconds.toFixed(1)}s`;
-  if (seconds < 60) return `${Math.round(seconds)}s`;
-  const minutes = Math.floor(seconds / 60);
-  const rest = Math.round(seconds % 60);
+  const rounded = Math.round(seconds);
+  if (rounded < 60) return `${rounded}s`;
+  const minutes = Math.floor(rounded / 60);
+  const rest = rounded % 60;
   return rest > 0 ? `${minutes}m ${rest}s` : `${minutes}m`;
 }
 
@@ -178,12 +181,13 @@ export const ImageCard = memo(function ImageCard({
 
 const STAGE_LABELS: Record<ImageProgress["stage"], string> = {
   preparing_engine: "Preparing local image studio",
-  downloading_model: "Fetching the image studio",
+  downloading_model: "Downloading picture model",
   generating: "Painting your image",
 };
 
 /** The frame a picture will hang in, shown while it is being made, with how far along it is. */
 export function ImagePlaceholder({ progress }: { progress: ImageProgress | null }) {
+  const elapsed = useElapsedSeconds(progress?.startedAt ?? null, !!progress);
   const stage = progress?.stage ?? "preparing_engine";
   const fraction = progress?.progress ?? null;
   const percent = fraction === null ? null : Math.round(fraction * 100);
@@ -191,7 +195,7 @@ export function ImagePlaceholder({ progress }: { progress: ImageProgress | null 
   const detail = progress?.detail?.trim();
 
   return (
-    <figure aria-busy="true" className="w-[min(100%,26rem)] animate-fade">
+    <figure className="w-[min(100%,26rem)] animate-fade">
       <div className="rounded-[1.125rem] border bg-card p-1.5 shadow-surface">
         <div className="studio-sky relative flex aspect-square flex-col justify-end overflow-hidden rounded-xl p-4 ring-1 ring-foreground/6 ring-inset">
           {/* The mark's own horizon, waiting for a picture to rise over it. */}
@@ -204,33 +208,37 @@ export function ImagePlaceholder({ progress }: { progress: ImageProgress | null 
             <circle cx="60" cy="38" fill="var(--horizon-sun)" r="22" />
             <path d="M6 48h108M26 58h68" stroke="currentColor" strokeLinecap="round" strokeWidth="3" />
           </svg>
-          <div className="relative" role="status">
+          <div className="relative">
             <p className="flex items-center gap-2 font-medium text-[0.9375rem] text-foreground">
               {stage === "generating" ? (
                 <SparklesIcon aria-hidden="true" className="size-4 shrink-0 text-highlight" />
               ) : (
                 <Spinner aria-hidden="true" className="shrink-0 text-highlight" size="md" />
               )}
-              <span className="min-w-0 truncate">{label}</span>
+              <span className="min-w-0" role="status">{label}</span>
               {percent !== null && (
                 // The bar below carries the number. Read aloud here, it would repeat the whole line at every percent.
                 <span aria-hidden="true" className="ms-auto shrink-0 text-muted-foreground text-sm tabular-nums">{percent}%</span>
               )}
             </p>
-            <p className={cn("mt-1 truncate text-muted-foreground text-xs", !detail && "invisible")}>
-              {detail || progress?.modelName || "Working"}
-            </p>
-            <ProgressBar
-              className="mt-3 h-1 bg-foreground/10 [&>div]:bg-highlight"
-              label={STAGE_LABELS[stage]}
-              value={fraction ?? 0}
-            />
+            {detail && <p className="mt-1 text-muted-foreground text-xs [overflow-wrap:anywhere]">{detail}</p>}
+            {fraction !== null && (
+              <ProgressBar
+                className="mt-3 h-1 bg-foreground/10 [&>div]:bg-highlight"
+                label={STAGE_LABELS[stage]}
+                value={fraction}
+              />
+            )}
           </div>
         </div>
       </div>
-      <figcaption className="mt-1.5 flex min-h-7 items-center gap-2 ps-1.5 text-secondary-label text-xs">
-        <span>Made on this computer</span>
-        {progress?.modelName && <span className="font-mono text-[11px]">{progress.modelName}</span>}
+      <figcaption className="mt-1.5 flex min-h-7 flex-wrap items-center gap-2 px-1.5 text-secondary-label text-xs">
+        <span className="min-w-0 [overflow-wrap:anywhere]">{progress?.modelName || "Local image studio"}</span>
+        {progress && (
+          <span className="ms-auto shrink-0 tabular-nums" role="timer">
+            {formatElapsed(elapsed * 1000)} elapsed
+          </span>
+        )}
       </figcaption>
     </figure>
   );

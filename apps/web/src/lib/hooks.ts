@@ -1,4 +1,16 @@
-import { useCallback, useLayoutEffect, useRef, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+
+/** Counts whole seconds since `since`, ticking once a second while `running`. */
+export function useElapsedSeconds(since: number | null, running: boolean): number {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!running) return;
+    setNow(Date.now());
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [running]);
+  return since === null ? 0 : Math.max(0, Math.floor((now - since) / 1000));
+}
 
 /**
  * Below this width the sidebar floats over the chat instead of sitting beside it. Keep in step

@@ -17,6 +17,17 @@ describe("quarterly input", () => {
     expect(result?.content).toContain("South went from 8 to 10 (+25%)");
     expect(numericChartFromPrompt("Plot this CSV:\nDate,North,South\nQ1,3,8\nQ2,7")).toBeNull();
   });
+  it("only charts a single well-formed time series file with a simple instruction", () => {
+    const content = "Year\tCost (USD)\n2025\t5.25\n2026\t8";
+    const file = { name: "cost.tsv", content, size: content.length };
+    expect(numericChartFromPrompt("Graph this TSV as an area chart", [file])?.content).toContain('"type":"area"');
+    expect(numericChartFromPrompt("Plot this file and forecast 2027", [file])).toBeNull();
+    expect(numericChartFromPrompt("Plot this file", [file, file])).toBeNull();
+    for (const value of ['"5.25', '1,234', '1,23.4', '1,234,56', '1,5', '5"']) {
+      expect(numericChartFromPrompt("Plot this file", [{ ...file, content: content.replace("5.25", value) }])).toBeNull();
+    }
+    expect(numericChartFromPrompt("Plot this CSV:\nYear,A (kg),B (m)\n2025,1,2\n2026,2,3")).toBeNull();
+  });
   it("uses actual endpoints and avoids percentage changes across zero", () => {
     const result = numericChartFromPrompt("Plot quarterly figures as a bar chart: Loss: Q2 -3.5, Q3 5; Start: Q2 0, Q3 9.");
     expect(result?.content).toContain('"type":"bar"');

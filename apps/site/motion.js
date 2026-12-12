@@ -156,9 +156,16 @@
       this.dirty = false;
     };
 
-    var deskCanvas = $('[data-paint="desk"]');
-    var desk = deskCanvas && deskCanvas.getContext ? new Painter(deskCanvas, { t: 0.2, horizon: 0.7, sunX: 0.3, seed: 5 }) : null;
-    if (desk && watch) new IntersectionObserver(function (es) { desk.visible = es[0].isIntersecting; if (still) desk.draw(0); }).observe(deskCanvas);
+    function watchPainter(painter, canvas) {
+      if (!watch) return;
+      new IntersectionObserver(function (entries) {
+        painter.visible = entries[0].isIntersecting;
+        if (!painter.visible) return;
+        if (still) drawOnce(); else start();
+      }).observe(canvas);
+    }
+
+    var desk = paint('[data-paint="desk"]', { t: 0.2, horizon: 0.7, sunX: 0.3, seed: 5 });
 
     /* ── First light and last light ───────────────────────────────────────
        The first screen's sky comes up from before dawn to morning while the words rise in. In Twilight it stops
@@ -166,7 +173,7 @@
     function paint(sel, opts) {
       var c = $(sel); if (!c || !c.getContext) return null;
       var p = new Painter(c, opts);
-      if (watch) new IntersectionObserver(function (es) { p.visible = es[0].isIntersecting; if (p.visible && still) p.draw(0); }).observe(c);
+      watchPainter(p, c);
       return p;
     }
     var REST = { daylight: 0.2, twilight: 0.86 };
@@ -205,7 +212,7 @@
     function heroT(now) {
       var rest = heroRest();
       if (!introDone) {
-        var k = clamp((now - t0 - 150) / 2700, 0, 1);
+        var k = clamp((now - t0) / 650, 0, 1);
         if (k < 1) return lerp(night() ? 0.97 : 0, rest, easeOut(k)) + heroRise;
         introDone = true; heroBase = rest;
       }
@@ -229,21 +236,26 @@
     function frame(now) {
       looping = false;
       var time = now / 1000;
-      if (hero) { hero.t = heroT(now); if (hero.visible) hero.draw(time); }
+      if (hero && hero.visible) { hero.t = heroT(now); hero.draw(time); }
       if (fin && fin.visible) fin.draw(time);
       if (desk && desk.visible) desk.draw(time);
       if (dither && dither.visible && now - dither.last > 90) { dither.last = now; dither.draw(time); }
-      if (!still && !document.hidden) { looping = true; requestAnimationFrame(frame); }
+      start();
     }
     function drawOnce() {
       var now = performance.now();
-      if (hero) { hero.t = heroT(now); hero.draw(0); }
-      if (fin) fin.draw(0);
-      if (desk) desk.draw(0);
-      if (dither) dither.draw(0);
+      if (hero && hero.visible) { hero.t = heroT(now); hero.draw(0); }
+      if (fin && fin.visible) fin.draw(0);
+      if (desk && desk.visible) desk.draw(0);
+      if (dither && dither.visible) dither.draw(0);
       return now;
     }
-    function start() { if (!looping && !still) { looping = true; requestAnimationFrame(frame); } }
+    function start() {
+      if (looping || still || document.hidden) return;
+      if (!(hero && hero.visible || fin && fin.visible || desk && desk.visible || dither && dither.visible)) return;
+      looping = true;
+      requestAnimationFrame(frame);
+    }
     if (still) setTimeout(drawOnce, 30);
     else start();
     document.addEventListener("visibilitychange", function () { if (!document.hidden) start(); });
@@ -298,7 +310,7 @@
       var beats = [0, 900, 1900, 2900];
       function play() {
         if (played) return; played = true;
-        var base = still ? 0 : Math.max(500, 3000 - (performance.now() - t0));
+        var base = still ? 0 : Math.max(500, 1100 - (performance.now() - t0));
         steps.forEach(function (el) {
           var at = beats[+el.dataset.at] + base;
           timers.push(setTimeout(function () {
@@ -411,13 +423,16 @@
       var bill = $("[data-tip-bill]", box), out = $("[data-tip-out]", box), nEl = $("[data-tip-n]", box);
       var pct = 18, n = 3;
       function calc() {
-        var b = parseFloat(bill.value) || 0, each = b * (1 + pct / 100) / n;
+        var b = Math.max(0, parseFloat(bill.value) || 0), each = b * (1 + pct / 100) / n;
         out.textContent = "$" + each.toFixed(2);
       }
       $$("[data-pct]", box).forEach(function (btn) {
         btn.addEventListener("click", function () {
           pct = +btn.dataset.pct;
-          $$("[data-pct]", box).forEach(function (o) { o.classList.toggle("on", o === btn); });
+          $$("[data-pct]", box).forEach(function (o) {
+            o.classList.toggle("on", o === btn);
+            o.setAttribute("aria-pressed", String(o === btn));
+          });
           calc();
         });
       });
@@ -484,7 +499,7 @@
         }
       };
       dither.resize();
-      if (watch) new IntersectionObserver(function (es) { dither.visible = es[0].isIntersecting; if (still && dither.visible) dither.draw(0); }).observe(c);
+      watchPainter(dither, c);
     })();
 
     /* ── The model rig ───────────────────────────────────────────────────

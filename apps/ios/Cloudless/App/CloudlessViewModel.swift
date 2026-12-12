@@ -38,6 +38,7 @@ public final class CloudlessViewModel {
     public var storageUsage: StorageUsageSnapshot
 
     public private(set) var historySaveError: String?
+    public private(set) var settingsSaveFailed = false
     private(set) var pendingPictureData: [String: Data] = [:]
     private var picturesPendingDeletion: [ChatMessage] = []
 
@@ -205,7 +206,11 @@ public final class CloudlessViewModel {
 
     public func updateSettings(_ mutate: (inout ChatStore.PersistedSettings) -> Void) {
         mutate(&settings)
-        store.saveSettings(settings)
+        retrySettingsSave()
+    }
+
+    public func retrySettingsSave() {
+        settingsSaveFailed = !store.saveSettings(settings)
         storageUsage = store.storageUsage(limitGB: settings.storageLimitGB)
     }
 

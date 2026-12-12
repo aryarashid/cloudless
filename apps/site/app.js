@@ -167,7 +167,6 @@ function setupDownload() {
   const allowedDownloadPrefix = "https://github.com/aryarashid/cloudless/releases/download/";
   const allowedReleasePrefix = "https://github.com/aryarashid/cloudless/releases/";
   const safeDownloadUrl = url => typeof url === "string" && url.startsWith(allowedDownloadPrefix) ? url : null;
-  const safeReleaseUrl = url => typeof url === "string" && url.startsWith(allowedReleasePrefix) ? url : null;
 
   function findAsset(assets, kind) {
     const matcher = assetMatchers[kind];
@@ -180,15 +179,16 @@ function setupDownload() {
       const response = await fetch(releaseApi, { headers: { Accept: "application/vnd.github+json" } });
       if (!response.ok) return;
       const release = await response.json();
-      const assets = Array.isArray(release.assets) ? release.assets : [];
-      const tag = typeof release.tag_name === "string" ? release.tag_name.slice(0, 24) : "";
-      const releaseUrl = safeReleaseUrl(release.html_url);
-      const isNewer = Boolean(tag && tag !== shared.releaseTag);
-      if (isNewer && !releaseUrl) return;
-
-      if (tag) {
-        for (const el of document.querySelectorAll("[data-release-tag]")) el.textContent = tag;
-      }
+      // Cached responses can lag a site deploy. Never replace a verified installer with an older build.
+      const tag = release.tag_name;
+      if (release.draft || release.prerelease || typeof tag !== "string" || !/^v\d+\.\d+\.\d+$/.test(tag)) return;
+      if (tag.localeCompare(shared.releaseTag, "en", { numeric: true }) < 0) return;
+      const releaseUrl = allowedReleasePrefix + "tag/" + tag;
+      if (release.html_url !== releaseUrl || !Array.isArray(release.assets)) return;
+      const assets = release.assets.filter(file => file && (!file.state || file.state === "uploaded") &&
+        file.browser_download_url === allowedDownloadPrefix + tag + "/" + file.name);
+      const isNewer = tag !== shared.releaseTag;
+      for (const el of document.querySelectorAll("[data-release-tag]")) el.textContent = tag;
 
       if (!target.jump) {
         const primary = findAsset(assets, asset);
@@ -196,16 +196,16 @@ function setupDownload() {
         if (primaryUrl) {
           setHref(primaryUrl, target.label, "#i-download");
           const size = formatSize(primary?.size);
-          if (tag && typeof shared.formatNote === "function") {
+          if (typeof shared.formatNote === "function") {
             setNote(shared.formatNote(target, tag, size));
           }
-        } else if (isNewer && releaseUrl) {
+        } else if (isNewer) {
           setHref(releaseUrl, "View release on GitHub", "#i-arrow");
           if (typeof shared.formatNote === "function") {
             setNote(shared.formatNote(target, tag, ""));
           }
         }
-      } else if (tag && !target.note && typeof shared.formatNote === "function") {
+      } else if (!target.note && typeof shared.formatNote === "function") {
         setNote(shared.formatNote(target, tag, ""));
       }
 
@@ -219,7 +219,7 @@ function setupDownload() {
           anchor.querySelector("use")?.setAttribute("href", "#i-download");
           const size = formatSize(file?.size);
           if (label && assetMatchers[kind]) label.textContent = size ? `${assetMatchers[kind].cta} (${size})` : assetMatchers[kind].cta;
-        } else if (isNewer && releaseUrl) {
+        } else if (isNewer) {
           anchor.href = releaseUrl;
           anchor.querySelector("use")?.setAttribute("href", "#i-arrow");
           if (label) label.textContent = "View release on GitHub";
@@ -234,7 +234,7 @@ function setupDownload() {
           anchor.href = fileUrl;
           const size = formatSize(file?.size);
           if (small && size) small.textContent = size;
-        } else if (isNewer && releaseUrl) {
+        } else if (isNewer) {
           anchor.href = releaseUrl;
           if (small) small.textContent = "On GitHub";
         }
@@ -249,7 +249,7 @@ function setupDownload() {
           altLink.href = fileUrl;
           const size = formatSize(file?.size);
           if (sizeEl && size) sizeEl.textContent = size;
-        } else if (isNewer && releaseUrl) {
+        } else if (isNewer) {
           altLink.href = releaseUrl;
           if (sizeEl) sizeEl.textContent = "on GitHub";
         }
@@ -315,7 +315,51 @@ function setupCopy() {
   }
 }
 
+function setupNavigation() {
+  const toggle = document.querySelector(".nav-toggle");
+  const links = document.querySelector("#nav-links");
+  if (!toggle || !links) return;
+  const isOpen = () => toggle.getAttribute("aria-expanded") === "true";
+  const close = () => toggle.setAttribute("aria-expanded", "false");
+  function dismiss(event) {
+    if (isOpen() && !toggle.contains(event.target) && !links.contains(event.target)) close();
+  }
+  toggle.hidden = false;
+  toggle.addEventListener("click", () => toggle.setAttribute("aria-expanded", String(!isOpen())));
+  links.addEventListener("click", close);
+  document.addEventListener("pointerdown", dismiss);
+  document.addEventListener("focusin", dismiss);
+  document.addEventListener("keydown", event => {
+    if (event.key === "Escape" && isOpen()) {
+      close();
+      toggle.focus();
+    }
+  });
+  window.matchMedia("(max-width: 860px)").addEventListener?.("change", close);
+}
+
+// Both interactive skies are below the app tour. Wait to load WebGL until a visitor approaches either one.
+function setupSkies() {
+  const skies = document.querySelectorAll("[data-sky]");
+  if (!skies.length) return;
+  function load() {
+    const script = document.createElement("script");
+    script.src = "./sky.js";
+    script.onerror = () => root.classList.add("no-gl", "sky-off");
+    document.head.append(script);
+  }
+  if (!("IntersectionObserver" in window)) return load();
+  const observer = new IntersectionObserver(entries => {
+    if (!entries.some(entry => entry.isIntersecting)) return;
+    observer.disconnect();
+    load();
+  }, { rootMargin: "1000px 0px" });
+  skies.forEach(sky => observer.observe(sky));
+}
+
 setupTheme();
+setupNavigation();
+setupSkies();
 setupDownload();
 setupCopy();
 

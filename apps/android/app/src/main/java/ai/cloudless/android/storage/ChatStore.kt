@@ -22,9 +22,11 @@ data class StorageUsageSnapshot(
     val historyBytes: Long,
     val cacheBytes: Long,
     val limitBytes: Long?,
-    val freeDiskBytes: Long
+    val freeDiskBytes: Long,
+    val downloadBytes: Long = 0
 ) {
-    val totalBytes: Long get() = modelsBytes + historyBytes + cacheBytes
+    val modelStorageBytes: Long get() = modelsBytes + downloadBytes
+    val totalBytes: Long get() = modelStorageBytes + historyBytes + cacheBytes
 }
 
 class ChatStore(private val baseDir: File) {
@@ -118,9 +120,20 @@ class ChatStore(private val baseDir: File) {
         if (!file.renameTo(backup)) runCatching { file.copyTo(backup, overwrite = false) }
     }
 
-    fun saveConversations(conversations: List<Conversation>) {
+    private val pendingPictureRemoval = mutableSetOf<String>()
+
+    fun saveConversations(conversations: List<Conversation>, removed: List<ChatMessage> = emptyList()) {
+        removed.mapNotNullTo(pendingPictureRemoval) { it.pictureFile }
         ensureDirs()
         writeAtomic(conversationsFile, encodeConversations(conversations).toString())
+        // A failed commit leaves the previous history and all its pictures usable until retry.
+        if (pendingPictureRemoval.isNotEmpty()) {
+            for (chat in conversations) {
+                for (message in chat.messages) message.pictureFile?.let { pendingPictureRemoval.remove(it) }
+            }
+            pendingPictureRemoval.forEach { pictureFile(it)?.delete() }
+            pendingPictureRemoval.clear()
+        }
     }
 
     private fun encodeConversations(conversations: List<Conversation>): JSONArray {
@@ -288,11 +301,6 @@ class ChatStore(private val baseDir: File) {
         return File(picturesDir, name)
     }
 
-    /** Removes the pictures these messages made, as when their chat is deleted. */
-    fun deletePictures(messages: List<ChatMessage>) {
-        messages.mapNotNull { it.pictureFile }.forEach { name -> pictureFile(name)?.delete() }
-    }
-
     fun isModelInstalled(model: MobileModelDefinition): Boolean {
         val f = modelFile(model)
         return f.isFile && f.length() > 0L
@@ -322,13 +330,13 @@ class ChatStore(private val baseDir: File) {
         val modelFiles = modelsDir.listFiles().orEmpty().filter { it.isFile }
         val modelsBytes = modelFiles.filterNot { it.name.endsWith(".part") }.sumOf { it.length() }
         val stagingBytes = modelFiles.filter { it.name.endsWith(".part") }.sumOf { it.length() }
-        val cacheBytes = dirSize(cacheDir) + stagingBytes + dirSize(downloadsDir)
+        val cacheBytes = dirSize(cacheDir) + stagingBytes
         val historyBytes = (if (conversationsFile.isFile) conversationsFile.length() else 0L) +
             (if (settingsFile.isFile) settingsFile.length() else 0L) +
             dirSize(picturesDir)
         val freeBytes = runCatching { baseDir.usableSpace }.getOrDefault(0L)
         val limitBytes = limitGB?.let { it.toLong() * 1_073_741_824L }
-        return StorageUsageSnapshot(modelsBytes, historyBytes, cacheBytes, limitBytes, freeBytes)
+        return StorageUsageSnapshot(modelsBytes, historyBytes, cacheBytes, limitBytes, freeBytes, dirSize(downloadsDir))
     }
 
     private fun dirSize(dir: File): Long {

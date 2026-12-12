@@ -4,10 +4,12 @@ public struct StorageUsageSnapshot: Sendable {
     public let modelsBytes: Int64
     public let historyBytes: Int64
     public let cacheBytes: Int64
+    public let downloadBytes: Int64
     public let limitBytes: Int64?
     public let freeDiskBytes: Int64
 
-    public var totalBytes: Int64 { modelsBytes + historyBytes + cacheBytes }
+    public var modelStorageBytes: Int64 { modelsBytes + downloadBytes }
+    public var totalBytes: Int64 { modelStorageBytes + historyBytes + cacheBytes }
 }
 
 public final class ChatStore {
@@ -224,11 +226,16 @@ public final class ChatStore {
         return decoded
     }
 
-    public func saveSettings(_ settings: PersistedSettings) {
+    @discardableResult
+    public func saveSettings(_ settings: PersistedSettings) -> Bool {
         ensureDirectories()
-        guard let data = try? JSONEncoder().encode(settings) else { return }
-        try? data.write(to: settingsFile, options: .atomic)
-        excludeFromBackup(settingsFile)
+        do {
+            try JSONEncoder().encode(settings).write(to: settingsFile, options: .atomic)
+            excludeFromBackup(settingsFile)
+            return true
+        } catch {
+            return false
+        }
     }
 
     public func search(conversations: [Conversation], query: String) -> [Conversation] {
@@ -277,7 +284,7 @@ public final class ChatStore {
 
     public func storageUsage(limitGB: Int?) -> StorageUsageSnapshot {
         let models = directorySize(modelsDirectory)
-        let cache = directorySize(cacheDirectory) + directorySize(downloadsDirectory)
+        let cache = directorySize(cacheDirectory)
         let history = fileSize(conversationsFile) + fileSize(settingsFile) + directorySize(picturesDirectory)
         let free = DeviceHardwareInfo.current().freeDiskBytes
         let limit = limitGB.map { Int64($0) * 1_073_741_824 }
@@ -285,6 +292,7 @@ public final class ChatStore {
             modelsBytes: models,
             historyBytes: history,
             cacheBytes: cache,
+            downloadBytes: directorySize(downloadsDirectory),
             limitBytes: limit,
             freeDiskBytes: free
         )

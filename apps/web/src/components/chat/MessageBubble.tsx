@@ -14,12 +14,22 @@ import { memo, useEffect, useLayoutEffect, useRef, useState, type ReactNode } fr
 import { SunriseMark } from "~/components/brand/SunriseMark";
 import { Button } from "~/components/ui/button";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "~/components/ui/collapsible";
+import {
+  Dialog,
+  DialogDescription,
+  DialogHeader,
+  DialogPopup,
+  DialogTitle,
+  DialogTrigger,
+} from "~/components/ui/dialog";
 import { IconButton } from "~/components/ui/icon-button";
 import { Kbd } from "~/components/ui/kbd";
 import { attachmentPictureSrc, formatFileSize } from "~/lib/attachments";
 import type { ApprovalDecision, MemoryEvent, RunUndoResult, StreamState, TurnNotes } from "~/lib/chatStore";
+import { useElapsedSeconds } from "~/lib/hooks";
 import { waitingOnModelText } from "~/lib/models";
 import { collectSources, failedLine, stepTotal } from "~/lib/runActivity";
+import { showError } from "~/lib/toast";
 import { cn, copyText, isMac } from "~/lib/utils";
 
 import { ApprovalCard } from "./ApprovalCard";
@@ -56,7 +66,10 @@ function CopyAction({ text, label = "Copy" }: { text: string; label?: string }) 
       label={copied ? "Copied" : label}
       onClick={() => {
         void copyText(text).then((ok) => {
-          if (!ok) return;
+          if (!ok) {
+            showError("Couldn't copy. Select the text and copy it manually.");
+            return;
+          }
           setCopied(true);
           window.clearTimeout(timer.current);
           timer.current = window.setTimeout(() => setCopied(false), 1600);
@@ -71,18 +84,6 @@ function CopyAction({ text, label = "Copy" }: { text: string; label?: string }) 
 }
 
 // ────────────────────────────────── Reasoning ──────────────────────────────────
-
-/** Counts whole seconds since `since`, ticking once a second while `running`. */
-function useElapsedSeconds(since: number | null, running: boolean): number {
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    if (!running) return;
-    setNow(Date.now());
-    const timer = window.setInterval(() => setNow(Date.now()), 1000);
-    return () => window.clearInterval(timer);
-  }, [running]);
-  return since === null ? 0 : Math.max(0, Math.floor((now - since) / 1000));
-}
 
 function ReasoningBlock({
   reasoning,
@@ -160,6 +161,53 @@ function ReasoningBlock({
 
 // ──────────────────────────────── User message ────────────────────────────────
 
+function FilePill({ file }: { file: ChatAttachment }) {
+  const text = useRef<HTMLPreElement>(null);
+  const Icon = file.kind === "image" ? ImageIcon : FileTextIcon;
+  const pill = "flex min-h-8 max-w-full items-center gap-1.5 rounded-lg border bg-card px-2 text-xs";
+  const label = (
+    <>
+      <Icon aria-hidden="true" className="size-3.5 shrink-0 text-primary" />
+      <span className="min-w-0 max-w-48 truncate font-medium text-foreground" title={file.name}>
+        {file.name}
+      </span>
+      <span className="shrink-0 text-secondary-label tabular-nums">{formatFileSize(file.size)}</span>
+    </>
+  );
+  if (file.kind === "image" || !file.content) return <span className={pill}>{label}</span>;
+  return (
+    <Dialog>
+      <DialogTrigger
+        aria-label={`View text of ${file.name}`}
+        className={cn(pill, "hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring")}
+      >
+        {label}
+        <ChevronRightIcon aria-hidden="true" className="size-3.5 shrink-0 text-secondary-label" />
+      </DialogTrigger>
+      <DialogPopup className="max-w-2xl" initialFocus={text}>
+        <DialogHeader className="pe-14">
+          <DialogTitle className="line-clamp-2 [overflow-wrap:anywhere]" title={file.name}>{file.name}</DialogTitle>
+          <div className="flex items-center gap-2">
+            <DialogDescription>
+              {file.kind === "document" ? "Text extracted from this document" : "Text attached to this message"}
+            </DialogDescription>
+            <CopyAction label="Copy attachment text" text={file.content} />
+          </div>
+        </DialogHeader>
+        <pre
+          aria-label="Attachment text"
+          className="mx-6 mb-6 max-h-[60dvh] min-h-0 select-text overflow-auto rounded-xl border bg-muted/50 p-4 font-mono text-sm leading-relaxed whitespace-pre-wrap [overflow-wrap:anywhere] focus-visible:ring-2 focus-visible:ring-ring"
+          ref={text}
+          role="region"
+          tabIndex={0}
+        >
+          {file.content}
+        </pre>
+      </DialogPopup>
+    </Dialog>
+  );
+}
+
 function AttachmentPills({ files }: { files: readonly ChatAttachment[] }) {
   // A picture is shown as itself: from its own pixels when it was just sent, or from the copy this
   // app kept when the conversation is opened again. One with neither is listed by name instead.
@@ -198,22 +246,11 @@ function AttachmentPills({ files }: { files: readonly ChatAttachment[] }) {
       )}
       {rest.length > 0 && (
         <ul aria-label="Attached files" className="mb-1.5 flex max-w-[min(85%,36rem)] flex-wrap justify-end gap-1.5">
-          {rest.map((file, index) => {
-            const Icon = file.kind === "image" ? ImageIcon : FileTextIcon;
-            return (
-              <li
-                className="flex h-7 max-w-full items-center gap-1.5 rounded-lg border bg-card px-2 text-xs"
-                // Two files can share a name, so the position keeps the keys apart.
-                key={`${index}:${file.name}`}
-              >
-                <Icon aria-hidden="true" className="size-3.5 shrink-0 text-primary" />
-                <span className="min-w-0 max-w-48 truncate font-medium text-foreground" title={file.name}>
-                  {file.name}
-                </span>
-                <span className="shrink-0 text-secondary-label tabular-nums">{formatFileSize(file.size)}</span>
-              </li>
-            );
-          })}
+          {rest.map((file, index) => (
+            <li className="min-w-0 max-w-full" key={`${index}:${file.name}`}>
+              <FilePill file={file} />
+            </li>
+          ))}
         </ul>
       )}
     </>

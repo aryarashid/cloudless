@@ -863,8 +863,34 @@ extension CloudlessTests {
         downloader.cancel(attemptID: attempt)
         do { _ = try await transfer.value; XCTFail("A paused model must not publish") }
         catch ModelDownloadError.cancelled {}
+        store.clearCache()
+        let usage = store.storageUsage(limitGB: 1)
+        XCTAssertEqual(usage.cacheBytes, 0)
+        XCTAssertEqual(usage.downloadBytes, 128 * 1024)
+        XCTAssertEqual(usage.modelStorageBytes, usage.modelsBytes + usage.downloadBytes)
         XCTAssertEqual(store.partialBytes(first), 128 * 1024)
         XCTAssertFalse(store.isModelInstalled(first))
+    }
+
+    @MainActor
+    func testSettingsFailureKeepsCurrentChoiceAndSupportsRetry() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? fm.removeItem(at: root) }
+        let store = ChatStore(baseDirectory: root)
+        let vm = CloudlessViewModel(store: store)
+        vm.updateSettings { $0.webSearchEnabled = true }
+        let destination = root.appendingPathComponent("settings.json")
+        try fm.removeItem(at: destination)
+        try fm.createDirectory(at: destination, withIntermediateDirectories: false)
+        vm.updateSettings { $0.webSearchEnabled = false }
+        XCTAssertFalse(vm.settings.webSearchEnabled)
+        XCTAssertTrue(vm.settingsSaveFailed)
+        try fm.removeItem(at: destination)
+        vm.retrySettingsSave()
+        XCTAssertFalse(vm.settingsSaveFailed)
+        XCTAssertTrue(fm.fileExists(atPath: destination.path))
+        XCTAssertFalse(store.loadSettings().webSearchEnabled)
     }
 
     @MainActor

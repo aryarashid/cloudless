@@ -160,7 +160,7 @@ describe("public site metadata", () => {
       }
     }
     expect([...new Set(slots)].sort()).toEqual([
-      "site-home-closing", "site-home-floating", "site-home-hero", "site-home-platforms",
+      "site-guide-phone", "site-home-closing", "site-home-floating", "site-home-hero", "site-home-platforms",
       "site-home-releases", "site-home-releases-ios", "site-home-schema",
       "site-llms-downloads", "site-llms-requirements",
     ]);
@@ -437,8 +437,8 @@ describe("public site metadata", () => {
 
     expect(px(blockFor(".nav-brand"), "min-height")).toBeGreaterThanOrEqual(44);
     expect(px(blockFor(".nav-links a"), "min-height")).toBeGreaterThanOrEqual(44);
-    expect(px(blockFor(".theme"), "height")).toBeGreaterThanOrEqual(44);
-    expect(px(blockFor(".theme"), "width")).toBeGreaterThanOrEqual(44);
+    expect(px(blockFor(".nav-toggle, .theme"), "height")).toBeGreaterThanOrEqual(44);
+    expect(px(blockFor(".nav-toggle, .theme"), "width")).toBeGreaterThanOrEqual(44);
     expect(px(blockFor(".pill"), "min-height")).toBeGreaterThanOrEqual(44);
     expect(px(blockFor(".pill--sm"), "min-height")).toBeGreaterThanOrEqual(44);
     expect(px(blockFor(".quiet"), "min-height")).toBeGreaterThanOrEqual(44);
@@ -980,7 +980,7 @@ describe("public site metadata", () => {
     expect(motionJs).toMatch(/REST = \{ daylight: 0\.2, twilight: 0\.86 \}/);
     // The opening plays in six staged pieces, only when motion is welcome, and ends by itself in CSS.
     for (let i = 1; i <= 6; i++) expect(hero).toMatch(new RegExp(`class="[^"]*\\bi-${i}\\b`));
-    expect(html).toContain('if (!window.matchMedia("(prefers-reduced-motion: reduce)").matches) root.classList.add("intro");');
+    expect(html).toContain('if (!location.hash && !window.matchMedia("(prefers-reduced-motion: reduce)").matches) root.classList.add("intro");');
     const motionStart = css.indexOf("@media (prefers-reduced-motion: no-preference)");
     expect(css.indexOf(".intro .i-6 { animation: stageUp")).toBeGreaterThan(motionStart);
     // Without motion.js the dawn still gives way to the morning one, so the dark headline stays readable.
@@ -1028,6 +1028,7 @@ describe("public site metadata", () => {
       const window: Record<string, unknown> = { matchMedia: () => ({ matches: false }) };
       const sandbox = {
         window,
+        location: { hash: "" },
         navigator,
         localStorage: { removeItem: () => {} },
         sessionStorage: { getItem: () => null },
@@ -1076,6 +1077,7 @@ describe("public site metadata", () => {
       const root = { dataset: {} as Record<string, string>, classList: { add: () => {} } };
       new Script(head!, { filename: "index.html head" }).runInNewContext({
         window,
+        location: { hash: "#download" },
         navigator: { userAgent, platform, maxTouchPoints: 0 },
         localStorage: { removeItem: () => {} },
         sessionStorage: { getItem: () => null },
@@ -1096,7 +1098,10 @@ describe("public site metadata", () => {
     expect(html).toContain("make the AppImage executable, then open it.");
   });
 
-  it("moves the hero's Intel Mac link to a newer release, like the other download links", async () => {
+  it.each([
+    { shipped: "v2.7.4", upgrade: true },
+    { shipped: "v2.10.0", upgrade: false },
+  ])("only upgrades the Intel Mac link when the API is newer than $shipped", async ({ shipped, upgrade }) => {
     const appJs = readSite("app.js");
     const sizeEl = { textContent: "129 MB" };
     const altLink = { href: "old", dataset: { asset: "mac-x64" }, querySelector: (sel: string) => (sel === "[data-download-alt-size]" ? sizeEl : null) };
@@ -1104,7 +1109,7 @@ describe("public site metadata", () => {
     const sandbox = {
       window: {
         cloudlessDownload: {
-          releaseTag: "v2.7.4",
+          releaseTag: shipped,
           targets: { "mac-any": { label: "Download for Apple Silicon", asset: "mac-arm64", alt: "mac-x64", detail: "Apple Silicon" } },
           formatNote: () => "",
           decorate: () => {},
@@ -1134,8 +1139,8 @@ describe("public site metadata", () => {
     };
     new Script(appJs, { filename: "app.js" }).runInNewContext(sandbox);
     await new Promise((resolve) => setTimeout(resolve, 20));
-    expect(altLink.href).toBe("https://github.com/aryarashid/cloudless/releases/download/v2.8.0/Cloudless-2.8.0-mac-x64.dmg");
-    expect(sizeEl.textContent).toBe("131 MB");
+    expect(altLink.href).toBe(upgrade ? "https://github.com/aryarashid/cloudless/releases/download/v2.8.0/Cloudless-2.8.0-mac-x64.dmg" : "old");
+    expect(sizeEl.textContent).toBe(upgrade ? "131 MB" : "129 MB");
   });
 
   it("keeps the closing direct downloads on the latest release, like the table", () => {

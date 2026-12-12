@@ -104,8 +104,8 @@ targets:
       base:
         PRODUCT_NAME: Cloudless
         PRODUCT_BUNDLE_IDENTIFIER: ai.cloudless.ios
-        MARKETING_VERSION: "2.7.17"
-        CURRENT_PROJECT_VERSION: "19"
+        MARKETING_VERSION: "2.7.19"
+        CURRENT_PROJECT_VERSION: "21"
         INFOPLIST_FILE: "$(DERIVED_FILE_DIR)/StoreInfo.plist"
         GENERATE_INFOPLIST_FILE: NO
         CODE_SIGN_STYLE: Automatic

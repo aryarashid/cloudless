@@ -40,9 +40,12 @@ const VERCEL_ANALYTICS_SCRIPT = "/_vercel/insights/script.js";
 
 const guides = ["local-projects", "private-documents", "offline-phone"];
 const guidePages = guides.map(slug => `apps/site/guides/${slug}.html`);
+const index = read("apps/site/index.html");
+const pageIds = html => new Set([...html.matchAll(/\sid="([^"]+)"/g)].map((match) => match[1]));
+const homeIds = pageIds(index);
 for (const page of ["apps/site/index.html", "apps/site/404.html", "apps/site/privacy.html", "apps/site/terms.html", ...guidePages]) {
   const html = read(page);
-  const ids = new Set([...html.matchAll(/\sid="([^"]+)"/g)].map((match) => match[1]));
+  const ids = pageIds(html);
   for (const ref of localRefs(html)) {
     if (ref === "" || ref === "/" || ref === VERCEL_ANALYTICS_SCRIPT) continue;
     const file = sitePath(ref, path.dirname(path.join(root, page)));
@@ -52,6 +55,9 @@ for (const page of ["apps/site/index.html", "apps/site/404.html", "apps/site/pri
   }
   for (const [, anchor] of html.matchAll(/\shref="#([^"]+)"/g)) {
     if (!ids.has(anchor)) problems.push(`${page}: links to #${anchor}, which no element has as its id`);
+  }
+  for (const [, anchor] of html.matchAll(/\shref="\/#([^"]+)"/g)) {
+    if (!homeIds.has(anchor)) problems.push(`${page}: links to /#${anchor}, which is missing from the homepage`);
   }
   for (const icon of ["icon", "apple-touch-icon", "manifest"]) {
     if (!tag(html, "rel", icon, "href")) problems.push(`${page}: has no <link rel="${icon}">`);
@@ -118,7 +124,6 @@ for (const scriptFile of ["apps/site/app.js", "apps/site/sky.js", "apps/site/mot
 }
 
 // The home page's canonical address, share card and sitemap must agree.
-const index = read("apps/site/index.html");
 const canonical = tag(index, "rel", "canonical", "href");
 if (canonical !== siteUrl) problems.push(`index.html: canonical is ${canonical}, expected ${siteUrl}`);
 if (tag(index, "property", "og:url", "content") !== canonical) problems.push("index.html: og:url differs from the canonical link");

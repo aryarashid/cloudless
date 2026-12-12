@@ -530,6 +530,61 @@ describe("v2.3 run budget and endings", () => {
       .toMatch(/\[Work so far\][\s\S]*ended with an error[\s\S]*fell over[\s\S]*notes\.txt/);
   });
 
+  it("quotes the previous attachment exactly in a linked project without rereading the workspace", async () => {
+    const engine = await startApi((_options, emit) => {
+      emit({ type: "content", delta: "Paraphrase" });
+      return answer("Paraphrase");
+    }, "v23-token");
+    const chat = db.createConversation(modelId);
+    await linkedProject(chat.id);
+    const content = "Meet at Cedar Bridge at 8:15 a.m.\nBring two litres of water.\n```";
+    await streamChat(await send(chat.id, "Summarize the attached notes.", { attachments: [{ name: "notes.txt", content }] }));
+    expect(engine.stream.mock.calls[0]![0].tools).toBeUndefined();
+    engine.stream.mockClear();
+    const events = await streamChat(await send(chat.id, "Quote the attached file exactly, word for word."));
+    const reply = db.listMessages(chat.id).at(-1)!;
+    expect(reply.content).toContain("\n````\n" + content + "\n````");
+    expect(events).toContainEqual({ type: "content_delta", delta: reply.content });
+    expect(events.at(-1)).toMatchObject({ type: "done", message: { id: reply.id } });
+    expect((await activity(chat.id)).at(-1)).toMatchObject({ status: "done", messageId: reply.id });
+    expect(engine.stream).not.toHaveBeenCalled();
+  });
+
+  it("keeps project tools available for a summary that also needs workspace files", async () => {
+    const engine = await startApi(() => answer("Notes"), "v23-token");
+    const chat = db.createConversation(modelId);
+    await linkedProject(chat.id);
+    await streamChat(await send(chat.id, "Summarize the attached notes and compare them with the project README.", {
+      attachments: [{ name: "notes.txt", content: "Start at Cedar Bridge." }],
+    }));
+    expect(toolNames(engine.stream.mock.calls[0]?.[0])).toContain("workspace_read_file");
+  });
+
+  it("keeps ambiguous attachment requests and questions with extra instructions on the model path", async () => {
+    const engine = await startApi(() => answer("Which one?"));
+    const chat = db.createConversation(modelId);
+    const files = [{ name: "a.txt", content: "first" }, { name: "b.txt", content: "second" }];
+    await streamChat(await send(chat.id, "Quote the attached file.", { attachments: files }));
+    await streamChat(await send(chat.id, "Quote the attached file and translate it.", { attachments: files.slice(0, 1) }));
+    await streamChat(await send(chat.id, "New topic."));
+    await streamChat(await send(chat.id, "Quote the attached file."));
+    expect(engine.stream).toHaveBeenCalledTimes(4);
+  });
+
+  it("charts the attached CSV using the original labels, units and values", async () => {
+    const engine = await startApi(() => answer("unused"));
+    const chat = db.createConversation(modelId);
+    const content = '"Month","Lake (L)","River (L)"\r\n"May","1,200.00",240\r\n"June",900,360';
+    await streamChat(await send(chat.id, "Plot the attached CSV as a bar chart.", {
+      attachments: [{ name: "water.csv", content }],
+    }));
+    const reply = db.listMessages(chat.id).at(-1)!;
+    const spec = JSON.parse(reply.content.split("\n")[1]!);
+    expect(spec).toMatchObject({ type: "bar", labels: ["May", "June"], yLabel: "L",
+      series: [{ name: "Lake", values: [1200, 900] }, { name: "River", values: [240, 360] }] });
+    expect(engine.stream).not.toHaveBeenCalled();
+  });
+
   it("saves the exact quarterly chart and its completed run without model inference", async () => {
     const engine = await startApi(() => answer("unused"));
     const chat = db.createConversation(modelId);

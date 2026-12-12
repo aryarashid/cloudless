@@ -3,6 +3,9 @@ package ai.cloudless.android.ui
 import ai.cloudless.android.models.PictureSupport
 import ai.cloudless.android.models.PictureCatalog
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -121,6 +124,17 @@ fun SettingsSheet(
             }
             onDispose {}
         }
+        if (state.settingsSaveFailed) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp)
+                    .semantics { liveRegion = LiveRegionMode.Polite },
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("Settings apply for this session only. Free up space and retry.",
+                    modifier = Modifier.weight(1f), fontSize = 13.sp, color = palette.inkPrimary)
+                TextButton(onClick = vm::retrySettingsSave) { Text("Retry") }
+            }
+        }
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -172,7 +186,7 @@ fun SettingsSheet(
             SectionBlock("Storage") {
                 val usage = state.storageUsage
                 val ratio = usage.limitBytes?.let { lim ->
-                    if (lim > 0) (usage.totalBytes.toFloat() / lim.toFloat()).coerceIn(0f, 1f) else 0f
+                    if (lim > 0) (usage.modelStorageBytes.toFloat() / lim.toFloat()).coerceIn(0f, 1f) else 0f
                 } ?: 0f
 
                 Surface(
@@ -186,10 +200,11 @@ fun SettingsSheet(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Text(formatBytes(usage.totalBytes), fontSize = 18.sp, fontWeight = FontWeight.SemiBold, color = palette.inkPrimary)
+                            Row(modifier = Modifier.weight(1f), verticalAlignment = Alignment.Bottom,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(formatBytes(if (usage.limitBytes == null) usage.totalBytes else usage.modelStorageBytes), fontSize = 18.sp, fontWeight = FontWeight.SemiBold, color = palette.inkPrimary)
                                 state.settings.storageLimitGB?.let { gb ->
-                                    Text("of $gb GB limit", fontSize = 12.sp, color = palette.inkSecondary)
+                                    Text("of $gb GB model limit", fontSize = 12.sp, color = palette.inkSecondary)
                                 }
                             }
                             Text("${formatBytes(usage.freeDiskBytes)} free", fontSize = 12.sp, color = palette.inkMuted)
@@ -205,6 +220,7 @@ fun SettingsSheet(
                         }
 
                         StorageLine("Models", formatBytes(usage.modelsBytes))
+                        if (usage.downloadBytes > 0) StorageLine("Saved downloads", formatBytes(usage.downloadBytes))
                         StorageLine("Chat history", formatBytes(usage.historyBytes))
                         StorageLine("Temporary cache", formatBytes(usage.cacheBytes))
 
@@ -235,10 +251,11 @@ fun SettingsSheet(
 
                         OutlinedButton(
                             onClick = { vm.clearCache() },
+                            enabled = usage.cacheBytes > 0,
                             border = BorderStroke(1.dp, palette.hairline),
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Text("Clean up temporary cache", color = palette.inkPrimary, fontSize = 13.sp)
+                            Text("Clean up temporary cache", fontSize = 13.sp)
                         }
                     }
                 }
@@ -333,12 +350,20 @@ private fun PicturesBlock(state: CloudlessUiState, vm: CloudlessViewModel) {
             when (val support = state.pictureSupport) {
                 is PictureSupport.Available -> {
                     StorageLine("Picture model", model.displayName)
-                    StorageLine(
-                        "Status",
-                        if (state.pictureModelInstalled) "Downloaded, ${model.formattedSize}"
-                        else "Downloads on your first picture (${model.formattedSize})"
-                    )
-                    if (state.pictureWork == null && !state.pictureModelInstalled && state.pausedDownloads.containsKey(model.id)) {
+                    val progress = state.activeDownloads[model.id]
+                    val saved = state.pausedDownloads[model.id]
+                    StorageLine("Status", when {
+                        state.pictureModelInstalled -> "Downloaded, ${model.formattedSize}"
+                        state.pictureWork != null -> state.pictureWork.status
+                        progress?.phase == DownloadPhase.VERIFYING -> "Verifying download..."
+                        progress != null -> "${formatBytes(progress.receivedBytes)} of ${formatBytes(progress.totalBytes)}"
+                        saved != null -> "Paused, ${formatBytes(saved)} saved"
+                        else -> "Downloads on your first picture (${model.formattedSize})"
+                    })
+                    if (state.pictureWork == null && !state.pictureModelInstalled) {
+                        state.downloadErrors[model.id]?.let { Text(it, fontSize = 12.sp, color = palette.inkPrimary) }
+                    }
+                    if (state.pictureWork == null && !state.pictureModelInstalled && (progress != null || saved != null)) {
                         Row {
                             if (state.activeDownloads.containsKey(model.id)) {
                                 TextButton(onClick = { vm.cancelDownload(model) }) { Text("Pause") }
@@ -469,8 +494,8 @@ private fun ModelRow(model: MobileModelDefinition, state: CloudlessUiState, vm: 
             Row(horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
                 val status = if (progress.phase == DownloadPhase.VERIFYING) "Verifying SHA-256…" else "${(progress.fraction * 100).toInt()}%"
                 Text(status, fontSize = 11.sp, color = palette.inkSecondary)
-                if (progress.phase == DownloadPhase.DOWNLOADING && progress.speedBytesPerSecond > 0) {
-                    Text(String.format("%.1f MB/s", progress.speedBytesPerSecond / 1_048_576.0), fontSize = 11.sp, color = palette.inkMuted)
+                if (progress.phase == DownloadPhase.DOWNLOADING) {
+                    Text("${formatBytes(progress.receivedBytes)} of ${formatBytes(progress.totalBytes)}", fontSize = 11.sp, color = palette.inkMuted)
                 }
             }
         }
