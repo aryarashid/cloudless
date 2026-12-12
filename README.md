@@ -156,6 +156,7 @@ pnpm test
 pnpm build
 node scripts/smoke-test-e2e.mjs               # Local API & SQLite/JSON smoke test
 node scripts/smoke-test-e2e.mjs --live-model  # Real model download + llama-server stream test
+node scripts/smoke-test-e2e.mjs --live-documents  # Download Qwen Mini (~533 MB), then test offline quotes in chat and a project
 pnpm dist:mac                                 # Build an Apple Silicon .dmg
 ```
 

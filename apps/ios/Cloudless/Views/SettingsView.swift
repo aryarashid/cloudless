@@ -26,6 +26,19 @@ public struct SettingsView: View {
                 appearanceSection
                 deviceSection
             }
+            .safeAreaInset(edge: .bottom) {
+                if vm.settingsSaveFailed {
+                    HStack {
+                        Text("Settings apply for this session only. Free up space and retry.")
+                            .font(.callout)
+                        Spacer()
+                        Button("Retry") { vm.retrySettingsSave() }
+                            .buttonStyle(.bordered)
+                    }
+                    .padding()
+                    .background(.regularMaterial)
+                }
+            }
             .navigationTitle("Settings")
             .inlineNavigationTitle()
             .toolbar {
@@ -148,7 +161,7 @@ public struct SettingsView: View {
 
             if download == nil, let bytes = vm.pausedDownloads[model.id] {
                 HStack {
-                    Text("\(formatBytes(bytes)) saved on this device")
+                    Text("\(formatBytes(bytes)) saved, \(formatBytes(max(0, model.sizeBytes - bytes))) left")
                     Spacer()
                     Button("Delete partial", role: .destructive) { vm.discardDownload(model) }
                 }.font(.caption)
@@ -156,6 +169,7 @@ public struct SettingsView: View {
             if let download {
                 VStack(alignment: .leading, spacing: 4) {
                     ProgressView(value: download.fraction)
+                        .accessibilityLabel("Downloading \(model.displayName)")
                         .tint(CloudlessTheme.accent)
                     HStack {
                         Text(download.phase == .verifying ? "Verifying SHA-256…" : "\(Int(download.fraction * 100))%")
@@ -212,11 +226,11 @@ public struct SettingsView: View {
 
     private var storageSection: some View {
         let usage = vm.storageUsage
-        let totalStr = formatBytes(usage.totalBytes)
+        let totalStr = formatBytes(usage.limitBytes == nil ? usage.totalBytes : usage.modelStorageBytes)
         let freeStr = formatBytes(usage.freeDiskBytes)
         let limitRatio: Double = {
             guard let limit = usage.limitBytes, limit > 0 else { return 0 }
-            return min(1.0, Double(usage.totalBytes) / Double(limit))
+            return min(1.0, Double(usage.modelStorageBytes) / Double(limit))
         }()
 
         return Section("Storage") {
@@ -228,7 +242,7 @@ public struct SettingsView: View {
                                 .font(.title3.weight(.semibold).monospacedDigit())
                                 .fixedSize(horizontal: true, vertical: false)
                             if let gb = vm.settings.storageLimitGB {
-                                Text("of \(gb) GB limit")
+                                Text("of \(gb) GB model limit")
                                     .font(.caption)
                                     .foregroundStyle(CloudlessTheme.inkSecondary)
                             }
@@ -242,7 +256,7 @@ public struct SettingsView: View {
                         Text(totalStr)
                             .font(.title3.weight(.semibold).monospacedDigit())
                         if let gb = vm.settings.storageLimitGB {
-                            Text("of \(gb) GB limit")
+                            Text("of \(gb) GB model limit")
                                 .font(.caption)
                                 .foregroundStyle(CloudlessTheme.inkSecondary)
                         }
@@ -264,6 +278,13 @@ public struct SettingsView: View {
                     Text(formatBytes(usage.modelsBytes))
                         .font(.caption.monospacedDigit())
                         .fixedSize(horizontal: true, vertical: false)
+                }
+                if usage.downloadBytes > 0 {
+                    HStack {
+                        Text("Saved downloads").font(.caption).foregroundStyle(CloudlessTheme.inkSecondary)
+                        Spacer()
+                        Text(formatBytes(usage.downloadBytes)).font(.caption.monospacedDigit())
+                    }
                 }
                 HStack {
                     Text("Chat history").font(.caption).foregroundStyle(CloudlessTheme.inkSecondary)
@@ -296,6 +317,7 @@ public struct SettingsView: View {
             Button("Clean up temporary cache") {
                 vm.clearCache()
             }
+            .disabled(usage.cacheBytes == 0)
         }
         .textCase(nil)
     }

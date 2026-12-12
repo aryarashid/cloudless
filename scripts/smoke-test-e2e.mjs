@@ -3,7 +3,8 @@
 // --live-model downloads the recommended Fast GGUF into the temporary install.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { access, mkdtemp, rm } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import { access, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
@@ -11,8 +12,11 @@ import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
 const args = process.argv.slice(2);
-assert(args.every(arg => arg === "--live-model"), "Usage: node scripts/smoke-test-e2e.mjs [--live-model]");
-const live = args.includes("--live-model");
+assert(args.length <= 1 && args.every(arg => ["--live-model", "--live-documents"].includes(arg)),
+  "Usage: node scripts/smoke-test-e2e.mjs [--live-model | --live-documents]");
+const documents = args.includes("--live-documents");
+const live = args.length > 0;
+const token = randomUUID();
 const bundle = fileURLToPath(new URL("../apps/server/dist/server.mjs", import.meta.url));
 await access(bundle).catch(() => {
   throw new Error("Build @cloudless/shared and @cloudless/server before running the smoke test.");
@@ -58,10 +62,10 @@ function deadline(promise, ms, message) {
 }
 
 async function exercise(base, dataDir, signal) {
-  async function request(path, body, timeout = 15_000) {
+  async function request(path, body, timeout = 15_000, method = body === undefined ? "GET" : "POST") {
     const response = await fetch(base + path, {
-      method: body === undefined ? "GET" : "POST",
-      headers: body === undefined ? {} : { "Content-Type": "application/json" },
+      method,
+      headers: { "x-cloudless-token": token, ...(body === undefined ? {} : { "Content-Type": "application/json" }) },
       body: body === undefined ? undefined : JSON.stringify(body),
       signal: AbortSignal.any([signal, AbortSignal.timeout(timeout)]),
     });
@@ -78,8 +82,8 @@ async function exercise(base, dataDir, signal) {
   assert(typeof status.readyForChat === "boolean");
   const models = await json("/api/models");
   assert(models.length > 0, "Empty model catalog");
-  const model = models.find(item => item.recommendedRole === "fast")?.definition;
-  assert(model && model.minRamGB <= system.hardware.totalMemoryGB, "No fitting recommended Fast model");
+  const model = models.find(item => documents ? item.definition.id === "qwen3.5-0.8b" : item.recommendedRole === "fast")?.definition;
+  assert(model && model.minRamGB <= system.hardware.totalMemoryGB, "No fitting smoke test model");
   const chat = await json("/api/conversations", { title: "Smoke test", modelId: model.id });
   assert(chat.id);
   const route = `/api/conversations/${encodeURIComponent(chat.id)}`;
@@ -100,6 +104,40 @@ async function exercise(base, dataDir, signal) {
     await delay(500, undefined, { signal });
   }
   if (runtimePath) assert.equal(system.runtime.path, runtimePath, "Expected the selected llama-server binary");
+  if (documents) {
+    // Compare a plain chat and a project with the same document. No network after the model download.
+    await request("/api/settings", { webAccessEnabled: false, temperature: 0, memoryEnabled: false,
+      connectionsEnabled: false, foundWorkflowsEnabled: false }, 15_000, "PATCH");
+    const project = join(dataDir, "hike");
+    const meeting = "Meet at Cedar Bridge at 8:15 a.m. on Sunday.";
+    const text = ["Trail notes", meeting, "Bring two litres of water per person.",
+      "The north trail is closed for repairs. Use the lake path instead."].join("\n");
+    await mkdir(project);
+    await writeFile(join(project, "trail.txt"), text);
+    for (const linked of [false, true]) {
+      const thread = linked ? await json("/api/conversations", { modelId: model.id }) : chat;
+      const path = "/api/conversations/" + thread.id;
+      if (linked) await json(path + "/workspace", { path: project });
+      async function ask(content, attach = true) {
+        const start = performance.now();
+        const response = await request(path + "/messages", { content, modelId: model.id, enableThinking: false,
+          ...(attach ? { attachments: [{ name: "trail.txt", content: text }] } : {}) }, 5 * 60_000);
+        const { finalMessage } = await readAnswer(response, start);
+        assert.deepEqual((await json(path)).messages.at(-1), finalMessage);
+        console.log(linked ? "Project" : "Chat", content, finalMessage.content);
+        return finalMessage.content;
+      }
+      // Print free-form summaries for inspection. A keyword match cannot verify who did what.
+      const summary = await ask("Summarize the attached notes in two sentences.");
+      assert.match(summary, /north trail/i);
+      assert.doesNotMatch(summary, /Cedar Bridge (?:is |was |will be )?closed|I stopped because/i);
+      assert((await ask("Quote the attached file exactly, word for word.", false)).includes(text));
+      assert((await ask("What time should we meet? Quote the exact sentence from the attached file.")).includes(meeting));
+      const missing = await ask("What is the parking fee in the attached file?");
+      assert.doesNotMatch(missing, /\$\s*\d|\d+\s*(?:dollars|USD)|\bfree\b/i, "Invented a parking price");
+    }
+    return;
+  }
   console.log(`Benchmark: ${system.hardware.cpuModel}, ${system.hardware.totalMemoryGB} GiB, ${model.id}, ${system.runtime.source} runtime (${system.runtime.path}).`);
   for (const run of ["cold", "warm 1", "warm 2"]) {
     const fresh = run === "cold" ? chat : await json("/api/conversations", { title: "Smoke test", modelId: model.id });
@@ -129,7 +167,8 @@ const posix = process.platform !== "win32";
 const child = spawn(process.execPath, [bundle], {
   env: {
     ...process.env, ...(runtimePath ? { CLOUDLESS_LLAMA_SERVER_PATH: runtimePath } : {}), CLOUDLESS_DATA_DIR: dataDir, CLOUDLESS_PORT: "0",
-    CLOUDLESS_DISABLE_AUTO_SETUP: "1", CLOUDLESS_PARENT_PIPE: "1",
+    CLOUDLESS_DISABLE_AUTO_SETUP: "1", CLOUDLESS_PARENT_PIPE: "1", CLOUDLESS_API_TOKEN: token,
+    ...(documents ? { CLOUDLESS_DISABLE_AUTO_MLX: "1", CLOUDLESS_CONNECTIONS_HOME: join(dataDir, "connections") } : {}),
   },
   detached: posix, stdio: ["pipe", "pipe", "inherit"],
 });

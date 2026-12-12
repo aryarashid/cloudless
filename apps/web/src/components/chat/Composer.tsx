@@ -73,6 +73,8 @@ export interface ComposerHandle {
   /** Attaches files that were dropped onto the window. */
   addFiles: (files: readonly File[]) => void;
   chooseScannedPdf: () => void;
+  chooseDocument: () => void;
+  composePicture: () => void;
 }
 
 /** What kind of turn to send. Left out for an ordinary message. */
@@ -400,6 +402,7 @@ export function Composer({
   const root = useRef<HTMLDivElement>(null);
   const field = useRef<HTMLTextAreaElement>(null);
   const picker = useRef<HTMLInputElement>(null);
+  const documentPicker = useRef<HTMLInputElement>(null);
   const scanPicker = useRef<HTMLInputElement>(null);
   const [scanProgress, setScanProgress] = useState<{ draft: string; label: string } | null>(null);
   const activeScan = useRef<AbortController | null>(null);
@@ -587,7 +590,22 @@ export function Composer({
       });
   };
 
-  useImperativeHandle(ref, () => ({ focus: () => field.current?.focus(), addFiles, chooseScannedPdf: () => scanPicker.current?.click() }));
+  useImperativeHandle(ref, () => ({
+    focus: () => field.current?.focus(),
+    addFiles,
+    chooseScannedPdf: () => scanPicker.current?.click(),
+    chooseDocument: () => {
+      if (attachments.length >= MAX_ATTACHMENTS) {
+        showToast(`Up to ${MAX_ATTACHMENTS} files per message`);
+        return;
+      }
+      documentPicker.current?.click();
+    },
+    composePicture: () => {
+      setImageChoice(true);
+      field.current?.focus();
+    },
+  }));
 
   useLayoutEffect(() => {
     if (field.current) fitField(field.current);
@@ -852,6 +870,11 @@ export function Composer({
       }}
     >
       {imageMode && pictureDownload && <p role="status" className="px-3 pt-2 text-xs text-muted-foreground">{pictureDownload}</p>}
+      {dictation.setupDetail && (dictation.starting || dictation.listening || dictation.transcribing) && (
+        <p className="px-3 pt-2 text-xs text-muted-foreground" role="status">
+          {dictation.transcribing ? "Preparing local dictation…" : dictation.setupDetail}
+        </p>
+      )}
       {(attachments.length > 0 || readingCount > 0) && (
         <ul aria-label="Attached files" className="flex flex-wrap items-end gap-1.5 px-3 pt-3">
           {attachments.map((file, index) =>
@@ -917,6 +940,24 @@ export function Composer({
       <input aria-hidden="true" className="hidden" ref={scanPicker} type="file" accept=".pdf,application/pdf" tabIndex={-1}
         onChange={(event) => { addFiles(Array.from(event.target.files ?? []), true); event.target.value = ""; }} />
       <input
+        accept={attachmentAccept(false)}
+        aria-hidden="true"
+        className="hidden"
+        multiple
+        onChange={(event) => {
+          const files = Array.from(event.target.files ?? []);
+          if (files.length > 0) {
+            setImageChoice(false);
+            addFiles(files);
+            field.current?.focus();
+          }
+          event.target.value = "";
+        }}
+        ref={documentPicker}
+        tabIndex={-1}
+        type="file"
+      />
+      <input
         accept={attachmentAccept(visionAvailable)}
         aria-hidden="true"
         className="hidden"
@@ -976,7 +1017,7 @@ export function Composer({
                 Image
               </TooltipTrigger>
               <TooltipPopup side="top">
-                {imageMode ? "Your next message will be painted" : "Paint a picture on this computer"}
+                {imageMode ? "Your next message will be painted" : pictureDownload ?? "Paint a picture on this computer"}
               </TooltipPopup>
             </Tooltip>
           )}
@@ -1005,6 +1046,7 @@ export function Composer({
                         ? "Cancel dictation"
                         : "Dictate"
                 }
+                aria-description={dictation.setupDetail ?? undefined}
                 aria-pressed={dictation.listening || dictation.starting}
                 className={cn(
                   "relative flex size-7 shrink-0 items-center justify-center rounded-[6px] outline-none transition-[background-color,color,scale] duration-150 active:scale-[0.96] focus-visible:ring-2 focus-visible:ring-ring aria-disabled:cursor-default aria-disabled:opacity-60",
@@ -1038,7 +1080,7 @@ export function Composer({
                     : dictation.starting
                       ? "Waiting for the microphone. Click to cancel"
                     : dictation.support === "local"
-                      ? "Dictate privately on this computer"
+                      ? dictation.setupDetail ?? "Dictate privately on this computer"
                       : "Dictate with your browser's speech service"}
               </TooltipPopup>
             </Tooltip>

@@ -198,7 +198,7 @@
       for (var i = 0; i < metas.length; i++) metas[i].content = night ? "#111113" : "#FFFFFF";
       // The opening plays once, unless the visitor asks for less motion: first light over the hills, then the
       // words, then the app. CSS runs the words and ends by itself; motion.js draws the sky.
-      if (!window.matchMedia("(prefers-reduced-motion: reduce)").matches) root.classList.add("intro");
+      if (!location.hash && !window.matchMedia("(prefers-reduced-motion: reduce)").matches) root.classList.add("intro");
 
       // One table of targets and verified v2.7.18 direct installers so every OS gets an immediate, zero-flash
       // download button even before or without a GitHub API response. app.js reads the same table and upgrades
@@ -289,6 +289,13 @@
           if (altAsset && altSize) altSize.textContent = altAsset.size;
           alt.hidden = !altAsset;
         }
+        var demo = document.querySelector("[data-demo]");
+        if (demo && (target === targets.ios || target === targets.android)) {
+          document.querySelector(".nav .pill").href = target === targets.ios ? "#ios-download" : "#android-download";
+          demo.href = "/guides/offline-phone.html";
+          demo.querySelector("b").textContent = "Chat in airplane mode";
+          demo.querySelector("small").textContent = "Phone setup guide";
+        }
         var note = document.getElementById("download-note");
         if (note) note.textContent = formatNote(target, releaseTag, direct ? direct.size : "");
       }
@@ -296,7 +303,6 @@
     })();
   </script>
   <script src="./app.js" defer onerror="document.documentElement.classList.remove('js')"></script>
-  <script src="./sky.js" defer onerror="document.documentElement.classList.add('no-gl', 'sky-off')"></script>
   <script src="./motion.js" defer onerror="document.documentElement.classList.add('motion-off')"></script>
   <script defer src="/_vercel/insights/script.js"></script>
 </head>
@@ -333,8 +339,12 @@
   <header class="nav-wrap masthead">
     <nav class="nav" aria-label="Main">
       <a class="nav-brand" href="#top" aria-label="Cloudless, back to top"><svg class="wordmark" viewBox="0 0 4203 794" aria-hidden="true" focusable="false"><use href="#i-wordmark"/></svg></a>
-      <div class="nav-links">
+      <button class="nav-toggle" type="button" aria-expanded="false" aria-controls="nav-links" aria-label="Menu" hidden>
+        <svg class="ic" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 7h18M3 12h18M3 17h18"/></svg>
+      </button>
+      <div class="nav-links" id="nav-links">
         <a href="#story">App</a>
+        <a href="#guides">Guides</a>
         <a href="#models">Models</a>
         <a href="#privacy">Privacy</a>
         <a href="#faq">Questions</a>
@@ -344,7 +354,7 @@
         <svg class="ic ic-sun" aria-hidden="true"><use href="#i-sun"/></svg>
         <svg class="ic ic-moon" aria-hidden="true"><use href="#i-moon"/></svg>
       </button>
-      <a class="pill pill--ink pill--sm" href="#download"><svg class="ic" aria-hidden="true"><use href="#i-download"/></svg><span>Download</span></a>
+      <a class="pill pill--ink pill--sm" href="#releases"><svg class="ic" aria-hidden="true"><use href="#i-download"/></svg><span>Download</span></a>
     </nav>
   </header>
 
@@ -356,7 +366,7 @@
       <canvas class="hero-sky" data-paint="hero" aria-hidden="true"></canvas>
       <div class="hero-veil" aria-hidden="true"></div>
       <div class="hero-inner">
-        <p class="eyebrow i-1"><span class="dot" aria-hidden="true"></span>Free · open source · v2.7.18</p>
+        <p class="eyebrow i-1"><span class="dot" aria-hidden="true"></span><span>Free · open source<span class="github-release"> · <span data-release-tag>v2.7.18</span></span></span></p>
         <h1 id="hero-title" class="hero-title"><span class="line i-2">AI without</span> <span class="line i-3">the data centers</span></h1>
         <p class="hero-lead i-4">
           Runs
@@ -368,7 +378,7 @@
             <svg class="ic" aria-hidden="true"><use href="#i-download"/></svg>
             <span class="pill-stack"><b class="label">Download Cloudless</b><small data-download-detail>Mac, Windows, Linux, and Android</small></span>
           </a>
-          <a class="pill pill--glass pill--lg" href="#story">
+          <a class="pill pill--glass pill--lg" data-demo href="#story">
             <span class="pill-stack"><b>See it work offline</b><small>Scroll the story</small></span>
             <svg class="ic" aria-hidden="true"><use href="#i-arrow"/></svg>
           </a>
@@ -487,9 +497,9 @@
                       <div class="tipcalc" data-tip role="group" aria-label="Tip calculator">
                         <label>Bill<span class="money"><i>$</i><input type="number" inputmode="decimal" value="86.40" min="0" step="0.01" data-tip-bill aria-label="Bill amount" tabindex="-1"></span></label>
                         <div class="tip-pcts">
-                          <button type="button" tabindex="-1" data-pct="15">15%</button><button type="button" tabindex="-1" data-pct="18" class="on">18%</button><button type="button" tabindex="-1" data-pct="20">20%</button><button type="button" tabindex="-1" data-pct="25">25%</button>
+                          <button type="button" tabindex="-1" data-pct="15" aria-pressed="false">15%</button><button type="button" tabindex="-1" data-pct="18" aria-pressed="true" class="on">18%</button><button type="button" tabindex="-1" data-pct="20" aria-pressed="false">20%</button><button type="button" tabindex="-1" data-pct="25" aria-pressed="false">25%</button>
                         </div>
-                        <div class="tip-people">People<span><button type="button" tabindex="-1" data-ppl="-1">−</button><b data-tip-n>3</b><button type="button" tabindex="-1" data-ppl="1">+</button></span></div>
+                        <div class="tip-people">People<span><button type="button" tabindex="-1" data-ppl="-1" aria-label="Remove one person">−</button><b data-tip-n>3</b><button type="button" tabindex="-1" data-ppl="1" aria-label="Add one person">+</button></span></div>
                         <div class="tip-out"><span>Each pays</span><strong data-tip-out aria-live="polite">$33.98</strong></div>
                       </div>
                     </div>
@@ -533,6 +543,27 @@
           </ol>
         </div>
       </div>
+    </section>
+
+    <section class="guides" id="guides" aria-labelledby="guides-title">
+      <h2 id="guides-title">Try it offline</h2>
+      <ul class="guide-list">
+        <li><a class="guide-link" href="/guides/private-documents.html">
+          <img src="/screenshots/document-chart.webp" width="1100" height="817" alt="" loading="lazy" decoding="async">
+          <span>Read a private document <svg class="ic" aria-hidden="true"><use href="#i-arrow"/></svg></span>
+          <p>Extract text from an English scan and check quotes against the original pages.</p>
+        </a></li>
+        <li><a class="guide-link" href="/guides/local-projects.html">
+          <img src="/screenshots/project-workbench.webp" width="1100" height="684" alt="" loading="lazy" decoding="async">
+          <span>Work in a local folder <svg class="ic" aria-hidden="true"><use href="#i-arrow"/></svg></span>
+          <p>Open a project, review a proposed edit and undo the change.</p>
+        </a></li>
+        <li><a class="guide-link" href="/guides/offline-phone.html">
+          <img class="guide-phone" src="/screenshots/phone-chat.webp" width="402" height="874" alt="" loading="lazy" decoding="async">
+          <span>Chat on your phone <svg class="ic" aria-hidden="true"><use href="#i-arrow"/></svg></span>
+          <p>Download a model on iPhone, iPad or Android and send a message in airplane mode.</p>
+        </a></li>
+      </ul>
     </section>
 
     <!-- Sundown. The sky the old first screen had, drawn by sky.js with WebGL: the title stands on the horizon,
@@ -783,13 +814,13 @@
                 <td class="sign"><svg class="sign-dot" width="10" height="10" aria-hidden="true"><use href="#i-unsigned"/></svg>Not signed</td>
                 <td class="file"><a class="dl platform-link" data-platform="linux" href="https://github.com/aryarashid/cloudless/releases/download/v2.7.18/Cloudless-2.7.18-linux-x86_64.AppImage"><svg class="ic" aria-hidden="true"><use href="#i-download"/></svg><span class="dl-label">Download .AppImage (136 MB)</span><span class="sr-only"> for Linux</span></a></td>
               </tr>
-              <tr>
+              <tr id="android-download">
                 <th scope="row">Android <span class="arch">ARM64</span></th>
-                <td class="req">Android 10 or later, 4 GB+ memory (6 GB+ for Pocket Studio pictures). v2.7.18 with Pocket Studio is available now via direct signed APK download below.</td>
+                <td class="req">Android 10 or later, 4 GB+ memory (6 GB+ for Pocket Studio pictures). Download the signed <span data-release-tag>v2.7.18</span> APK directly.</td>
                 <td class="sign"><svg class="sign-dot sign-dot--yes" width="10" height="10" aria-hidden="true"><use href="#i-signed"/></svg>Signed</td>
                 <td class="file"><a class="dl platform-link" data-platform="android" href="https://github.com/aryarashid/cloudless/releases/download/v2.7.18/Cloudless-2.7.18-android-arm64.apk"><svg class="ic" aria-hidden="true"><use href="#i-download"/></svg><span class="dl-label">Download .apk (96 MB)</span><span class="sr-only"> for Android</span></a></td>
               </tr>
-              <tr>
+              <tr id="ios-download">
                 <th scope="row">iPhone &amp; iPad</th>
                 <td class="req">iOS 17 or later. v1.0.3 is free on the App Store, with Image Playground pictures on Apple Intelligence devices (iOS 18.4+). <a href="https://github.com/aryarashid/cloudless/tree/main/apps/ios">View the source<span class="sr-only"> for iPhone and iPad on GitHub</span></a>.</td>
                 <td class="sign"><svg class="sign-dot sign-dot--yes" width="10" height="10" aria-hidden="true"><use href="#i-signed"/></svg>Signed</td>

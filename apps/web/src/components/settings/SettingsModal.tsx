@@ -474,7 +474,7 @@ export function VoiceModel({ speech }: { speech: SpeechStatus | null | undefined
     ? "A more accurate model is downloading. Dictation works meanwhile."
     : speech.modelReady
       ? "On this computer"
-      : "Downloads the first time you dictate";
+      : speech.detail || "Downloads the first time you dictate";
   return (
     <section>
       <SectionHeading

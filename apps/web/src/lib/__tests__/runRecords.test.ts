@@ -225,7 +225,13 @@ it("R4-S21: Try again on a cut-off picture that fails still paints again on the 
   await settle();
   expect(sentBody(fetch)).toMatchObject({ regenerate: true, mode: "image", expectedUserMessageId: "u1", expectedRunId: "r1" });
   reply.emit({ type: "user_message", message: question });
+  reply.emit({ type: "image_status", stage: "downloading_model", modelName: "Image", detail: "" });
+  await settle();
+  const startedAt = session().stream?.image?.startedAt;
+  expect(startedAt).toEqual(expect.any(Number));
   reply.emit({ type: "image_status", stage: "generating", modelName: "Image", progress: 0.2, detail: "" });
+  await settle();
+  expect(session().stream?.image).toMatchObject({ startedAt, stage: "generating", progress: 0.2 });
   reply.emit({ type: "error", error: "The picture couldn't be made." });
   reply.close();
   await sent;

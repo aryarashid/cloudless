@@ -478,7 +478,12 @@ function cloneMessage({ clientMessageId: _clientId, ...message }: StoredMessage)
 }
 
 function preview(content: string): string {
-  return content.replace(/\s+/g, " ").trim().slice(0, 160);
+  // Most previews fit in the first few lines, even when a reply spans a whole document.
+  // Expand the prefix only if collapsing whitespace left it too short.
+  for (let end = 512; ; end *= 2) {
+    const text = content.slice(0, end).replace(/\s+/g, " ").trim();
+    if (text.length >= 160 || end >= content.length) return text.slice(0, 160);
+  }
 }
 
 /** What startup did with a saved-data file it could not read. */

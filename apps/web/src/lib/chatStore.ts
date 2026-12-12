@@ -59,6 +59,7 @@ export interface ToolActivityItem {
 
 /** Where a picture is in its making. */
 export interface ImageProgress {
+  startedAt: number;
   stage: "preparing_engine" | "downloading_model" | "generating";
   modelName: string;
   /** From 0 to 1, or null while there is nothing to measure. */
@@ -441,6 +442,21 @@ function setSession(conversationId: string, patch: Partial<ChatSession>): ChatSe
     refreshStreamingSnapshot();
   }
   return next;
+}
+
+function reportImageProgress(conversationId: string, event: Extract<ChatStreamEvent, { type: "image_status" }>) {
+  patchStream(conversationId, {
+    phase: "imaging",
+    loadingModelName: null,
+    loadingDownload: null,
+    image: {
+      startedAt: getSession(conversationId).stream?.image?.startedAt ?? Date.now(),
+      stage: event.stage,
+      modelName: event.modelName || "",
+      progress: normalizeProgress(event.progress),
+      detail: typeof event.detail === "string" ? event.detail : "",
+    },
+  });
 }
 
 function patchStream(conversationId: string, patch: Partial<StreamState>): void {
@@ -1264,17 +1280,7 @@ async function deliver(
         break;
       }
       case "image_status":
-        patchStream(conversationId, {
-          phase: "imaging",
-          loadingModelName: null,
-          loadingDownload: null,
-          image: {
-            stage: event.stage,
-            modelName: event.modelName || "",
-            progress: normalizeProgress(event.progress),
-            detail: typeof event.detail === "string" ? event.detail : "",
-          },
-        });
+        reportImageProgress(conversationId, event);
         break;
       case "image_generated": {
         const current = getSession(conversationId).stream;
@@ -2257,17 +2263,7 @@ export async function attachToLiveStream(
         break;
       }
       case "image_status":
-        patchStream(conversationId, {
-          phase: "imaging",
-          loadingModelName: null,
-          loadingDownload: null,
-          image: {
-            stage: event.stage,
-            modelName: event.modelName || "",
-            progress: normalizeProgress(event.progress),
-            detail: typeof event.detail === "string" ? event.detail : "",
-          },
-        });
+        reportImageProgress(conversationId, event);
         break;
       case "image_generated": {
         const current = getSession(conversationId).stream;

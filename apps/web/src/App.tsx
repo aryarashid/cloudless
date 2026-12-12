@@ -2,13 +2,11 @@ import type {
   ChatAttachment,
   ChatMessage,
   ChatPermissions,
-  ImageModelState,
   Conversation,
   DesktopMenuAction,
   ModelState,
   UpdateState,
 } from "@cloudless/shared";
-import { formatBytes } from "@cloudless/shared";
 import {
   EllipsisIcon,
   FileDownIcon,
@@ -39,16 +37,6 @@ import { Toaster } from "~/components/ui/toaster";
 import { TooltipProvider } from "~/components/ui/tooltip";
 import { OpenInWorkbenchContext } from "~/components/workbench/context";
 import { folderName } from "~/components/workbench/useWorkspace";
-
-function pictureSetupLabel(model: ImageModelState | undefined) {
-  if (!model || model.status === "installed") return undefined;
-  const name = model.definition.shortName;
-  const size = formatBytes(model.totalBytes || model.definition.sizeBytes);
-  if (model.status === "queued") return `${name} · ${size} download queued`;
-  if (model.status === "verifying") return `Verifying ${name} on this computer`;
-  if (model.status === "downloading") return `Downloading ${name} · ${formatBytes(model.downloadedBytes)} of ${size}`;
-  return `Sending downloads ${name} to this computer (${size}).`;
-}
 
 const SettingsModal = lazy(() =>
   import("~/components/settings/SettingsModal").then((m) => ({ default: m.SettingsModal })),
@@ -98,7 +86,7 @@ import {
   type BenchState,
   type QuietTab,
 } from "~/lib/workbench";
-import { AUTO_MODEL_ID, findModel, isAutoModel, isInProgress, isInstalled, resolveSelectedModel } from "~/lib/models";
+import { AUTO_MODEL_ID, findModel, isAutoModel, isInProgress, isInstalled, pictureSetupLabel, resolveSelectedModel } from "~/lib/models";
 import { focusAfterDrawerCloses } from "~/lib/sidebarDrawer";
 import { storedTheme, useTheme } from "~/lib/theme";
 import { showError, showToast } from "~/lib/toast";
@@ -1105,6 +1093,7 @@ export function App() {
             models={models}
             onEditMessage={editMessage}
             onOpenChanges={workspacePath ? openChanges : undefined}
+            onChooseFolder={workspacePath ? undefined : chooseFolder}
             onOpenModels={() => openSettings("models")}
             onRegenerate={regenerate}
             onRetryFailed={retryFailedTurn}

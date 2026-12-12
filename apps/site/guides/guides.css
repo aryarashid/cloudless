@@ -39,6 +39,9 @@ img { display: block; max-width: 100%; width: 100%; height: auto; border-radius:
 figure.phone { max-width: 17.5rem; justify-self: center; }
 figcaption { font-size: .98rem; color: var(--subtle); margin-top: .7rem; }
 .action { display: inline-block; margin-top: 1.5rem; padding: .55rem 1.15rem; min-height: 44px; border-radius: 1.5rem; color: var(--page); background: var(--text); text-decoration: none; font-weight: 600; }
+.phone-links { display: flex; flex-wrap: wrap; gap: .6rem; margin-top: 1rem; }
+.phone-links .action { margin: 0; font-size: 1rem; text-align: center; }
+@media (max-width: 30rem) { .phone-links .action { width: 100%; } }
 footer nav { border-top: 1px solid var(--line); padding-block: 1rem 2rem; color: var(--subtle); }
 @media (max-width: 46rem) { .guide-layout { grid-template-columns: 1fr; } }
 @media (forced-colors: active) { .action { border: 1px solid ButtonText; } }

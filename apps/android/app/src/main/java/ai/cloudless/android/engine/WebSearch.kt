@@ -39,6 +39,8 @@ object WebSearchIntent {
         "check", "info", "information", "about", "results", "result", "of", "to", "out", "web-search", "pls"
     )
     const val maxQueryLength = 120
+    private val grapheme = Regex("""\X""")
+    internal fun queryLength(text: String): Int = grapheme.findAll(text.trim()).count()
 
     fun query(prompt: String, previousUserPrompt: String? = null): String? {
         val trimmed = prompt.trim()
@@ -79,7 +81,7 @@ object WebSearchIntent {
         query = query.trim { it.isWhitespace() || it in "?!., " }
         if (query.isEmpty()) query = text.trim()
         // Swift counts extended grapheme clusters as characters, including joined emoji.
-        val characters = Regex("""\X""").findAll(query).take(maxQueryLength + 1).toList()
+        val characters = grapheme.findAll(query).take(maxQueryLength + 1).toList()
         if (characters.size <= maxQueryLength) return query
         val cut = query.substring(0, characters[maxQueryLength - 1].range.last + 1)
         return cut.lastIndexOf(' ').takeIf { it >= 0 }?.let { cut.substring(0, it) } ?: cut
