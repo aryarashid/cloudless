@@ -34,3 +34,24 @@ test("distinguishes a published Play listing from transient or unidentified page
   await assert.rejects(check({ google: new Response("Invalid request") }), /unidentified page/);
   await assert.rejects(check({ google: new Response(null, { status: 503 }) }), /availability unknown/);
 });
+
+test("sends GITHUB_TOKEN only to api.github.com", async () => {
+  const seen = new Map();
+  await checkReleaseChannels(channels, async (url, init) => {
+    const host = new URL(url).hostname;
+    seen.set(host, init?.headers?.Authorization ?? null);
+    if (host === "itunes.apple.com") return Response.json({ results: [{ trackId: 123, bundleId: "ai.cloudless.ios", version: "1.0.3" }] });
+    if (host === "play.google.com") return new Response(null, { status: 404 });
+    const assets = ["mac-arm64.dmg", "mac-x64.dmg", "win-x64.exe", "linux-x86_64.AppImage", "android-arm64.apk", "android.aab"]
+      .map(suffix => ({
+        name: `Cloudless-7.1.2-${suffix}`,
+        size: 23,
+        state: "uploaded",
+        browser_download_url: `https://github.com/example/cloudless/releases/download/v7.1.2/Cloudless-7.1.2-${suffix}`,
+      }));
+    return Response.json({ draft: false, prerelease: false, tag_name: "v7.1.2", assets });
+  }, { githubToken: "secret-token" });
+  assert.equal(seen.get("api.github.com"), "Bearer secret-token");
+  assert.equal(seen.get("itunes.apple.com"), null);
+  assert.equal(seen.get("play.google.com"), null);
+});
