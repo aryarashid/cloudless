@@ -87,9 +87,11 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.contentDescription
@@ -289,7 +291,13 @@ private fun EmptyState(state: CloudlessUiState, vm: CloudlessViewModel) {
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 BrandMark(size = 26.dp)
-                Text("New conversation", fontSize = 24.sp, fontWeight = FontWeight.SemiBold, color = palette.inkPrimary)
+                Text(
+                    "New conversation",
+                    fontSize = 24.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = palette.inkPrimary,
+                    modifier = Modifier.semantics { heading() }
+                )
             }
             Text(state.statusCaption, fontSize = 14.sp, color = palette.inkSecondary)
         }
@@ -440,6 +448,16 @@ private fun ConversationTimeline(
     onRegenerate: () -> Unit
 ) {
     val listState = rememberLazyListState()
+    val context = LocalContext.current
+    val animationsOff = remember(context) {
+        runCatching {
+            android.provider.Settings.Global.getFloat(
+                context.contentResolver,
+                android.provider.Settings.Global.ANIMATOR_DURATION_SCALE,
+                1f
+            ) == 0f
+        }.getOrDefault(false)
+    }
     val lastMessage = conversation.messages.lastOrNull()
     // True until the user scrolls away from the end. Set from their own scrolls, so text that
     // arrives between two of them cannot change it.
@@ -462,7 +480,11 @@ private fun ConversationTimeline(
         when (timelineScrollFor(isNewLastMessage, followEnd, dragged.value)) {
             TimelineScroll.SHOW_LAST_MESSAGE -> {
                 followEnd = true
-                listState.animateScrollToItem(conversation.messages.lastIndex, lastMessageScrollOffset(lastMessage.role))
+                if (animationsOff) {
+                    listState.scrollToItem(conversation.messages.lastIndex, lastMessageScrollOffset(lastMessage.role))
+                } else {
+                    listState.animateScrollToItem(conversation.messages.lastIndex, lastMessageScrollOffset(lastMessage.role))
+                }
             }
             TimelineScroll.FOLLOW_END -> listState.scrollToItem(conversation.messages.lastIndex, PAST_MESSAGE_END)
             TimelineScroll.STAY -> Unit

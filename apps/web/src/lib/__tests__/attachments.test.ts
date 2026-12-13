@@ -647,6 +647,42 @@ describe("a model that cannot look at pictures", () => {
     expect(attachmentAccept(true)).toBe(ATTACHMENT_ACCEPT);
     for (const kind of [...readable, "image/png", ".webp"]) expect(ATTACHMENT_ACCEPT.split(",")).toContain(kind);
   });
+  it("offers offline English text reading for pictures when the active model has no vision", async () => {
+    const offered: File[] = [];
+    const shot = file("receipt.png", "image/png", PNG);
+    const { attachments, problems } = await readAttachments([shot], [], {
+      extract: never,
+      visionAvailable: false,
+      offerImageOcr: (entry) => offered.push(entry),
+    });
+    expect(attachments).toEqual([]);
+    expect(problems).toEqual([]);
+    expect(offered).toEqual([shot]);
+  });
+
+  it("extracts readable document text from a validated picture when scanImage is supplied", async () => {
+    const scanImage = vi.fn(async () => "CEDAR CAFE\nTOTAL 18.45");
+    const shot = file("receipt.png", "image/png", PNG);
+    const bomb = file("bomb.png", "image/png", png(20_000, 20_000));
+    const { attachments, problems } = await readAttachments([shot, bomb], [], {
+      extract: never,
+      visionAvailable: false,
+      scanImage,
+    });
+    expect(scanImage).toHaveBeenCalledTimes(1);
+    expect(attachments).toEqual([
+      {
+        name: "receipt.png",
+        size: new TextEncoder().encode("CEDAR CAFE\nTOTAL 18.45").byteLength,
+        content: "CEDAR CAFE\nTOTAL 18.45",
+        mimeType: "text/plain",
+        kind: "document",
+      },
+    ]);
+    expect(problems).toEqual([
+      "“bomb.png” is 20,000 × 20,000 pixels, which is too large to open safely. Try a smaller picture.",
+    ]);
+  });
 });
 
 describe("showing a sent picture", () => {

@@ -67,7 +67,7 @@ public struct SettingsView: View {
 
     private func modelRow(_ model: MobileModelDefinition) -> some View {
         let isInstalled = vm.installedModelIDs.contains(model.id)
-        let isRecommended = vm.recommendedModelIDs.contains(model.id)
+        let badge = MobileCatalog.recommendationLabel(for: model.id, ramGB: vm.hardware.totalMemoryGB)
         let download = vm.activeDownloads[model.id]
         let fitsRam = vm.hardware.totalMemoryGB >= model.minRamGB
 
@@ -77,28 +77,28 @@ public struct SettingsView: View {
                     .padding(.top, 2)
 
                 VStack(alignment: .leading, spacing: 3) {
-                    if isRecommended {
+                    if let badge {
                         ViewThatFits(in: .horizontal) {
                             HStack(spacing: 6) {
                                 Text(model.displayName)
                                     .font(.subheadline.weight(.semibold))
                                     .foregroundStyle(CloudlessTheme.inkPrimary)
                                     .fixedSize(horizontal: true, vertical: false)
-                                recommendedBadge(singleLine: true)
+                                recommendedBadge(badge, singleLine: true)
                                     .fixedSize(horizontal: true, vertical: false)
                             }
                             VStack(alignment: .leading, spacing: 4) {
                                 Text(model.displayName)
                                     .font(.subheadline.weight(.semibold))
                                     .foregroundStyle(CloudlessTheme.inkPrimary)
-                                recommendedBadge(singleLine: true)
+                                recommendedBadge(badge, singleLine: true)
                                     .fixedSize(horizontal: true, vertical: false)
                             }
                             VStack(alignment: .leading, spacing: 4) {
                                 Text(model.displayName)
                                     .font(.subheadline.weight(.semibold))
                                     .foregroundStyle(CloudlessTheme.inkPrimary)
-                                recommendedBadge(singleLine: false)
+                                recommendedBadge(badge, singleLine: false)
                             }
                         }
                     } else {
@@ -141,9 +141,11 @@ public struct SettingsView: View {
                     }
                     .font(.caption.weight(.medium))
                     .buttonStyle(.borderless)
+                    .accessibilityLabel("Pause \(model.displayName)")
                 } else if download == nil && vm.pausedDownloads[model.id] != nil {
                     Button("Resume") { vm.startDownload(model) }
                         .buttonStyle(.borderless)
+                        .accessibilityLabel("Resume \(model.displayName)")
                 } else if download == nil {
                     Button {
                         vm.startDownload(model)
@@ -164,6 +166,7 @@ public struct SettingsView: View {
                     Text("\(formatBytes(bytes)) saved, \(formatBytes(max(0, model.sizeBytes - bytes))) left")
                     Spacer()
                     Button("Delete partial", role: .destructive) { vm.discardDownload(model) }
+                        .accessibilityLabel("Delete partial download for \(model.displayName)")
                 }.font(.caption)
             }
             if let download {
@@ -192,6 +195,7 @@ public struct SettingsView: View {
                         }
                         .font(.caption.weight(.medium))
                         .buttonStyle(.borderless)
+                        .accessibilityLabel("Pause \(model.displayName)")
                         .padding(.top, 2)
                     }
                 }
@@ -207,8 +211,8 @@ public struct SettingsView: View {
     }
 
     @ViewBuilder
-    private func recommendedBadge(singleLine: Bool) -> some View {
-        let label = Text("Recommended")
+    private func recommendedBadge(_ text: String, singleLine: Bool) -> some View {
+        let label = Text(text)
             .font(.caption2.weight(.medium))
             .foregroundStyle(CloudlessTheme.accent)
             .padding(.horizontal, 8)
@@ -220,6 +224,8 @@ public struct SettingsView: View {
                 .clipShape(Capsule())
         } else {
             label
+                .lineLimit(nil)
+                .fixedSize(horizontal: false, vertical: true)
                 .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
         }
     }

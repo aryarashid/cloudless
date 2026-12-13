@@ -4,6 +4,8 @@ import ai.cloudless.android.models.PictureSupport
 import ai.cloudless.android.models.PictureCatalog
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.platform.LocalUriHandler
@@ -14,6 +16,8 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -408,7 +412,13 @@ private fun PicturesBlock(state: CloudlessUiState, vm: CloudlessViewModel) {
 private fun SectionBlock(title: String, content: @Composable () -> Unit) {
     val palette = LocalCloudlessPalette.current
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text(title, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = palette.inkMuted)
+        Text(
+            title,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = palette.inkMuted,
+            modifier = Modifier.semantics { heading() }
+        )
         content()
     }
 }
@@ -422,11 +432,12 @@ private fun StorageLine(label: String, value: String) {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ModelRow(model: MobileModelDefinition, state: CloudlessUiState, vm: CloudlessViewModel) {
     val palette = LocalCloudlessPalette.current
     val installed = state.installedModelIds.contains(model.id)
-    val recommended = state.recommendedModelIds.contains(model.id)
+    val badge = MobileCatalog.recommendationLabel(model.id, state.deviceRamGB)
     val progress = state.activeDownloads[model.id]
     val error = state.downloadErrors[model.id]
 
@@ -436,16 +447,20 @@ private fun ModelRow(model: MobileModelDefinition, state: CloudlessUiState, vm: 
                 RoleGlyph(role = model.role, size = 15.dp)
             }
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                    itemVerticalAlignment = Alignment.CenterVertically
+                ) {
                     Text(model.displayName, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = palette.inkPrimary)
-                    if (recommended) {
+                    if (badge != null) {
                         Box(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(999.dp))
                                 .background(palette.accent.copy(alpha = 0.14f))
                                 .padding(horizontal = 7.dp, vertical = 2.dp)
                         ) {
-                            Text("Recommended", fontSize = 10.sp, fontWeight = FontWeight.SemiBold, color = palette.accent)
+                            Text(badge, fontSize = 10.sp, fontWeight = FontWeight.SemiBold, color = palette.accent)
                         }
                     }
                 }
@@ -464,11 +479,17 @@ private fun ModelRow(model: MobileModelDefinition, state: CloudlessUiState, vm: 
                     }
                 }
                 progress != null -> {
-                    TextButton(onClick = { vm.cancelDownload(model) }) {
+                    TextButton(
+                        onClick = { vm.cancelDownload(model) },
+                        modifier = Modifier.semantics { contentDescription = "Pause ${model.displayName}" }
+                    ) {
                         Text("Pause", fontSize = 12.sp, color = palette.inkSecondary)
                     }
                 }
-                state.pausedDownloads.containsKey(model.id) -> TextButton(onClick = { vm.startDownload(model) }) {
+                state.pausedDownloads.containsKey(model.id) -> TextButton(
+                    onClick = { vm.startDownload(model) },
+                    modifier = Modifier.semantics { contentDescription = "Resume ${model.displayName}" }
+                ) {
                     Text("Resume")
                 }
                 else -> {
@@ -481,7 +502,10 @@ private fun ModelRow(model: MobileModelDefinition, state: CloudlessUiState, vm: 
 
         if (progress == null) {
             state.pausedDownloads[model.id]?.let { bytes ->
-                TextButton(onClick = { vm.discardDownload(model) }) { Text("Delete partial (${formatBytes(bytes)})") }
+                TextButton(
+                    onClick = { vm.discardDownload(model) },
+                    modifier = Modifier.semantics { contentDescription = "Delete partial download for ${model.displayName}" }
+                ) { Text("Delete partial (${formatBytes(bytes)})") }
             }
         }
         if (progress != null) {

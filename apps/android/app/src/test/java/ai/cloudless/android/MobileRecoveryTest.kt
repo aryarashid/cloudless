@@ -165,4 +165,18 @@ class MobileRecoveryTest {
         assertEquals("AQID", exported.getJSONObject("pictures").getString(message.pictureFile))
         assertEquals("assistant", exported.getJSONArray("conversations").getJSONObject(0).getJSONArray("messages").getJSONObject(0).getString("role"))
     }
+
+    @Test fun recommendationLabelIdentifiesSingleBestFirstDownload() {
+        for (ram in listOf(4, 6, 8, 12)) {
+            val labels = ai.cloudless.android.models.MobileCatalog.all.mapNotNull {
+                ai.cloudless.android.models.MobileCatalog.recommendationLabel(it.id, ram)
+            }
+            assertEquals("Expected one primary starter for $ram GB", 1, labels.count { it == "Best first download" })
+        }
+        assertEquals("Best first download", ai.cloudless.android.models.MobileCatalog.recommendationLabel("qwen3.5-2b", 8))
+        assertEquals("Deep reasoning", ai.cloudless.android.models.MobileCatalog.recommendationLabel("qwen3.5-4b", 8))
+        assertEquals(null, ai.cloudless.android.models.MobileCatalog.recommendationLabel("qwen3.5-0.8b", 8))
+        assertEquals("Smallest & fastest", ai.cloudless.android.models.MobileCatalog.recommendationLabel("qwen3.5-0.8b", 6))
+        assertEquals("Best first download", ai.cloudless.android.models.MobileCatalog.recommendationLabel("qwen3.5-0.8b", 4))
+    }
 }

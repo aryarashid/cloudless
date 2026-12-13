@@ -467,6 +467,15 @@ describe("chart drawing", () => {
     expect(nearestIndex(layout, 5000)).toBe(3);
   });
 
+  it("uses distinct marker shapes across line series so charts do not rely on colour alone", () => {
+    const multi = must(`{"type":"line","labels":["Q1","Q2","Q3"],"series":[{"name":"A","values":[1,2,3]},{"name":"B","values":[2,3,4]},{"name":"C","values":[3,4,5]}]}`);
+    const layout = layoutCartesian(multi, 520, 260);
+    const markup = drawCartesian(multi, layout, PALETTE);
+    expect(markup).toContain("<circle ");
+    expect(markup).toContain("<rect ");
+    expect(markup).toContain("<polygon ");
+  });
+
   it("keeps a smooth line inside the range of its points", () => {
     const path = smoothPath([[0, 100], [50, 100], [100, 0], [150, 0]]);
     const ys = [...path.matchAll(/,(-?[\d.]+)/g)].map((match) => Number(match[1]));

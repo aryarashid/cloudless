@@ -29,7 +29,7 @@ import type { SettingsTab } from "~/components/settings/SettingsModal";
 import { isAwaitingModelChoice, SetupView, WindowDragStrip } from "~/components/setup/SetupView";
 import { Sidebar, type SidebarHandle } from "~/components/sidebar/Sidebar";
 import { Button } from "~/components/ui/button";
-import { CommandPalette, type PaletteAction } from "~/components/ui/CommandPalette";
+import type { PaletteAction } from "~/components/ui/CommandPalette";
 import { IconButton } from "~/components/ui/icon-button";
 import { Menu, MenuItem, MenuPopup, MenuSeparator, MenuShortcut, MenuTrigger } from "~/components/ui/menu";
 import { Spinner } from "~/components/ui/spinner";
@@ -38,6 +38,9 @@ import { TooltipProvider } from "~/components/ui/tooltip";
 import { OpenInWorkbenchContext } from "~/components/workbench/context";
 import { folderName } from "~/components/workbench/useWorkspace";
 
+const CommandPalette = lazy(() =>
+  import("~/components/ui/CommandPalette").then((module) => ({ default: module.CommandPalette })),
+);
 const SettingsModal = lazy(() =>
   import("~/components/settings/SettingsModal").then((m) => ({ default: m.SettingsModal })),
 );
@@ -1194,15 +1197,17 @@ export function App() {
           />
         </Suspense>
       )}
-      {ready && (
-        <CommandPalette
-          actions={paletteActions}
-          activeId={activeId}
-          conversations={conversations}
-          onOpenChange={setPaletteOpen}
-          onSelectConversation={selectConversation}
-          open={paletteOpen}
-        />
+      {ready && paletteOpen && (
+        <Suspense fallback={null}>
+          <CommandPalette
+            actions={paletteActions}
+            activeId={activeId}
+            conversations={conversations}
+            onOpenChange={setPaletteOpen}
+            onSelectConversation={selectConversation}
+            open={paletteOpen}
+          />
+        </Suspense>
       )}
       <Toaster />
     </TooltipProvider>

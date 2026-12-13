@@ -1,6 +1,7 @@
 appId: ai.cloudless.ios
 productName: Cloudless
 npmRebuild: false
+publish: null
 directories:
   output: release/store
   buildResources: resources
