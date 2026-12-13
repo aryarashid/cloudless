@@ -28,6 +28,8 @@ jobs:
       - run: node --test scripts/check-release-channels.test.mjs
       - name: Verify published platform versions and download destinations
         if: github.event_name == 'push'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
         run: node scripts/check-release-channels.mjs
       - run: node scripts/sync-catalog.mjs --check
       - run: node scripts/smoke-test-e2e.mjs

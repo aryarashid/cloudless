@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { pathToFileURL } from "node:url";
 
-export async function checkReleaseChannels(channels, request = fetch) {
+export async function checkReleaseChannels(channels, request = fetch, { githubToken = process.env.GITHUB_TOKEN } = {}) {
   const { github, apple, googlePlay } = channels;
   const ghUrl = `https://api.github.com/repos/${github.repository}/releases/latest`;
   const appleUrl = new URL("https://itunes.apple.com/lookup");
@@ -10,9 +10,13 @@ export async function checkReleaseChannels(channels, request = fetch) {
   const playUrl = new URL("https://play.google.com/store/apps/details");
   playUrl.search = new URLSearchParams({ id: googlePlay.id, gl: googlePlay.storefront, hl: "en_US" });
 
-  const [releaseResponse, appleResponse, play] = await Promise.all(
-    [ghUrl, appleUrl, playUrl].map(url => request(url, { signal: AbortSignal.timeout(20000) })),
-  );
+  const ghHeaders = { Accept: "application/vnd.github+json", "User-Agent": "cloudless-channel-check" };
+  if (githubToken) ghHeaders.Authorization = `Bearer ${githubToken}`;
+  const [releaseResponse, appleResponse, play] = await Promise.all([
+    request(ghUrl, { headers: ghHeaders, signal: AbortSignal.timeout(20000) }),
+    request(appleUrl, { signal: AbortSignal.timeout(20000) }),
+    request(playUrl, { signal: AbortSignal.timeout(20000) }),
+  ]);
   assert.equal(releaseResponse.status, 200, `GitHub release lookup returned ${releaseResponse.status}`);
   const release = await releaseResponse.json();
   assert.equal(release.tag_name, github.tag, "Website GitHub release needs updating");
