@@ -130,7 +130,43 @@ function useBox<T extends HTMLElement>(): [React.RefObject<T | null>, { width: n
   return [ref, box];
 }
 
-function Dot({ color, opacity = 1, className }: { color: string; opacity?: number; className?: string }) {
+function Dot({
+  color,
+  opacity = 1,
+  shape = 0,
+  className,
+}: {
+  color: string;
+  opacity?: number;
+  shape?: number;
+  className?: string;
+}) {
+  const kind = shape % 4;
+  if (kind === 1) {
+    return (
+      <span
+        aria-hidden="true"
+        className={cn("inline-block size-2 shrink-0 rounded-[2px]", className)}
+        style={{ background: color, opacity }}
+      />
+    );
+  }
+  if (kind === 2) {
+    return (
+      <span
+        aria-hidden="true"
+        className={cn("inline-block size-2 shrink-0 rotate-45 rounded-[1px]", className)}
+        style={{ background: color, opacity }}
+      />
+    );
+  }
+  if (kind === 3) {
+    return (
+      <svg aria-hidden="true" className={cn("inline-block size-2.5 shrink-0", className)} viewBox="0 0 10 10">
+        <polygon fill={color} opacity={opacity} points="5,1 9.5,9 0.5,9" />
+      </svg>
+    );
+  }
   return (
     <span
       aria-hidden="true"
@@ -191,7 +227,7 @@ function CartesianPlot({ spec, fill }: { spec: ChartSpec; fill: boolean }) {
         <ul className="mb-2 flex flex-wrap gap-x-4 gap-y-1 px-4 text-[0.8125rem] text-foreground">
           {spec.series.map((series, index) => (
             <li className="flex min-w-0 items-center gap-1.5" key={`${series.name}:${index}`}>
-              <Dot color={seriesColor(LIVE_PALETTE, index)} opacity={seriesOpacity(LIVE_PALETTE, index)} />
+              <Dot color={seriesColor(LIVE_PALETTE, index)} opacity={seriesOpacity(LIVE_PALETTE, index)} shape={spec.type === "bar" ? 0 : index} />
               <span className="truncate">{series.name}</span>
             </li>
           ))}
@@ -236,7 +272,7 @@ function CartesianPlot({ spec, fill }: { spec: ChartSpec; fill: boolean }) {
             <ul className="flex flex-col gap-0.5">
               {rows.map((row) => (
                 <li className="flex items-center gap-2" key={row.index}>
-                  <Dot color={seriesColor(LIVE_PALETTE, row.index)} opacity={seriesOpacity(LIVE_PALETTE, row.index)} />
+                  <Dot color={seriesColor(LIVE_PALETTE, row.index)} opacity={seriesOpacity(LIVE_PALETTE, row.index)} shape={spec.type === "bar" ? 0 : row.index} />
                   <span className="min-w-0 flex-1 truncate text-muted-foreground">{row.series.name}</span>
                   <span className="shrink-0 ps-2 font-medium font-mono text-foreground tabular-nums">
                     {withUnit(formatValue(row.value), row.value === null ? "" : unit)}

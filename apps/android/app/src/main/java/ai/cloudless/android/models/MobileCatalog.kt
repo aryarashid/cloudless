@@ -149,6 +149,17 @@ object MobileCatalog {
 
     fun defaultStarterModel(ramGB: Int): MobileModelDefinition =
         if (ramGB >= 6) model("qwen3.5-2b") ?: all.first() else all.first()
+
+    /** Distinguishes the single best first download from secondary device-suited models. */
+    fun recommendationLabel(modelId: String, ramGB: Int): String? {
+        if (modelId == defaultStarterModel(ramGB).id) return "Best first download"
+        if (modelId !in recommendedModelIds(ramGB)) return null
+        return when (modelId) {
+            "qwen3.5-4b" -> "Deep reasoning"
+            "qwen3.5-0.8b" -> "Smallest & fastest"
+            else -> "Recommended"
+        }
+    }
 }
 
 data class PromptRouteDecision(

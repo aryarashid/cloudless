@@ -397,11 +397,15 @@ export async function readAttachments(
     extract = api.extractAttachment,
     scanPdf,
     offerScan,
+    scanImage,
+    offerImageOcr,
     visionAvailable = true,
   }: {
     extract?: DocumentExtractor;
     scanPdf?: (file: File) => Promise<string>;
     offerScan?: (file: File) => void;
+    scanImage?: (file: File) => Promise<string>;
+    offerImageOcr?: (file: File) => void;
     /** The model in use can look at pictures. When it cannot, a picture is turned away with a reason. */
     visionAvailable?: boolean;
   } = {},
@@ -417,7 +421,11 @@ export async function readAttachments(
   for (const file of files) {
     const picture = file.type.startsWith("image/") ? file.type !== "image/svg+xml" : IMAGE_EXTENSION.test(file.name);
     // Said before anything else, and before the picture is read: it could not be seen anyway.
-    if (picture && !visionAvailable) {
+    if (picture && !visionAvailable && !scanImage) {
+      if (offerImageOcr && (/^image\/(png|jpeg|webp)$/i.test(file.type) || IMAGE_EXTENSION.test(file.name))) {
+        offerImageOcr(file);
+        continue;
+      }
       problems.add(VISION_UNAVAILABLE_NOTICE);
       continue;
     }
@@ -458,6 +466,33 @@ export async function readAttachments(
       const span = `${dimensions.width.toLocaleString("en-US")} × ${dimensions.height.toLocaleString("en-US")} pixels`;
       if (exceeds(dimensions, MAX_DECODE_EDGE, MAX_DECODE_PIXELS)) {
         problems.add(`“${file.name}” is ${span}, which is too large to open safely. Try a smaller picture.`);
+        continue;
+      }
+      if (scanImage) {
+        let recognized: string;
+        try {
+          recognized = await scanImage(new File([bytes as BlobPart], file.name, { type: mimeType }));
+        } catch (error) {
+          const reason = errorMessage(error, "");
+          problems.add(`“${file.name}” couldn't be read.${reason ? ` ${reason}` : ""}`);
+          continue;
+        }
+        if (!recognized.trim()) {
+          problems.add(`No English text was recognized in “${file.name}”. Try a sharper image.`);
+          continue;
+        }
+        const { text, clipped } = clampText(recognized, MAX_ATTACHMENT_BYTES);
+        const attachment: ChatAttachment = {
+          name: file.name,
+          size: new TextEncoder().encode(text).byteLength,
+          content: text,
+          mimeType: "text/plain",
+          kind: "document",
+        };
+        if (alreadyAttached(attachment)) continue;
+        if (clipped) problems.add(`“${file.name}” is long, so only the first part was attached.`);
+        room -= 1;
+        attachments.push(attachment);
         continue;
       }
       const oversized = exceeds(dimensions, MAX_KEPT_EDGE, MAX_KEPT_PIXELS);

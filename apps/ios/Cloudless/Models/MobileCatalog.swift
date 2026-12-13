@@ -166,6 +166,19 @@ public enum MobileCatalog {
         }
         return all[0]
     }
+
+    /// Distinguishes the single best first download from secondary device-suited models.
+    public static func recommendationLabel(for modelID: String, ramGB: Int) -> String? {
+        if modelID == defaultStarterModel(ramGB: ramGB).id {
+            return "Best first download"
+        }
+        guard recommendedModelIDs(ramGB: ramGB).contains(modelID) else { return nil }
+        switch modelID {
+        case "qwen3.5-4b": return "Deep reasoning"
+        case "qwen3.5-0.8b": return "Smallest & fastest"
+        default: return "Recommended"
+        }
+    }
 }
 
 public struct DeviceHardwareInfo: Sendable {

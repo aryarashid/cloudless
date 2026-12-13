@@ -32,6 +32,7 @@ struct ConversationList: View {
             Text("Cloudless")
                 .font(.system(.title3, weight: .semibold))
                 .foregroundStyle(CloudlessTheme.inkPrimary)
+                .accessibilityAddTraits(.isHeader)
             Spacer()
             Button {
                 vm.newChat()
@@ -56,6 +57,7 @@ struct ConversationList: View {
             Image(systemName: "magnifyingglass")
                 .font(.subheadline)
                 .foregroundStyle(CloudlessTheme.inkMuted)
+                .accessibilityHidden(true)
             TextField("Search chats", text: $vm.searchQuery)
                 .font(.subheadline)
                 .foregroundStyle(CloudlessTheme.inkPrimary)
@@ -147,6 +149,7 @@ struct ConversationList: View {
             Image(systemName: vm.searchQuery.isEmpty ? "bubble.left.and.bubble.right" : "magnifyingglass")
                 .font(.title2)
                 .foregroundStyle(CloudlessTheme.inkMuted)
+                .accessibilityHidden(true)
             Text(vm.searchQuery.isEmpty ? "No chats yet" : "No matches")
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(CloudlessTheme.inkPrimary)

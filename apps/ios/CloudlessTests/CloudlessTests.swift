@@ -952,4 +952,16 @@ extension CloudlessTests {
         XCTAssertEqual(try Data(contentsOf: picture), Data([1, 2, 3]))
         XCTAssertTrue(try store.restoreArchive(fixture, into: store.loadConversations()).isEmpty)
     }
+
+    func testRecommendationLabelIdentifiesSingleBestFirstDownload() {
+        for ram in [4, 6, 8, 12] {
+            let labels = MobileCatalog.all.compactMap { MobileCatalog.recommendationLabel(for: $0.id, ramGB: ram) }
+            XCTAssertEqual(labels.filter { $0 == "Best first download" }.count, 1, "Expected one primary starter for \(ram) GB")
+        }
+        XCTAssertEqual(MobileCatalog.recommendationLabel(for: "qwen3.5-2b", ramGB: 8), "Best first download")
+        XCTAssertEqual(MobileCatalog.recommendationLabel(for: "qwen3.5-4b", ramGB: 8), "Deep reasoning")
+        XCTAssertNil(MobileCatalog.recommendationLabel(for: "qwen3.5-0.8b", ramGB: 8))
+        XCTAssertEqual(MobileCatalog.recommendationLabel(for: "qwen3.5-0.8b", ramGB: 6), "Smallest & fastest")
+        XCTAssertEqual(MobileCatalog.recommendationLabel(for: "qwen3.5-0.8b", ramGB: 4), "Best first download")
+    }
 }

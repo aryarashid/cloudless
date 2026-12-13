@@ -79,6 +79,7 @@ public struct ChatView: View {
     @Environment(\.appearsActive) private var windowIsActive
     #endif
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     #if os(iOS)
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     private var isWide: Bool { horizontalSizeClass == .regular }
@@ -200,12 +201,14 @@ public struct ChatView: View {
             ZStack(alignment: .leading) {
                 chatScreen(showsDrawerButton: true)
                     .overlay {
-                        Color.black
-                            .opacity(0.32 * progress)
-                            .ignoresSafeArea()
-                            .allowsHitTesting(vm.showConversations)
-                            .onTapGesture { setDrawer(open: false) }
-                            .accessibilityHidden(true)
+                        if progress > 0 || vm.showConversations {
+                            Color.black
+                                .opacity(0.32 * progress)
+                                .ignoresSafeArea()
+                                .allowsHitTesting(vm.showConversations)
+                                .onTapGesture { setDrawer(open: false) }
+                                .accessibilityHidden(true)
+                        }
                     }
                     .offset(x: width * progress)
                     .accessibilityHidden(vm.showConversations)
@@ -248,7 +251,7 @@ public struct ChatView: View {
                 guard drawerDrag != 0 else { return }
                 let projected = (vm.showConversations ? width : 0) + value.predictedEndTranslation.width
                 let open = vm.showConversations ? projected > width * 0.6 : projected > width * 0.4
-                withAnimation(Self.drawerAnimation) {
+                withAnimation(reduceMotion ? nil : Self.drawerAnimation) {
                     vm.showConversations = open
                     drawerDrag = 0
                 }
@@ -257,7 +260,7 @@ public struct ChatView: View {
 
     private func setDrawer(open: Bool) {
         if open { composerFocused = false }
-        withAnimation(Self.drawerAnimation) {
+        withAnimation(reduceMotion ? nil : Self.drawerAnimation) {
             vm.showConversations = open
             drawerDrag = 0
         }
@@ -275,15 +278,32 @@ public struct ChatView: View {
                 }
 
                 if let error = vm.historySaveError {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("Unsaved chat history").font(.headline)
-                        Text(error).font(.caption)
-                        HStack {
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack(spacing: 6) {
+                            Image(systemName: "exclamationmark.triangle")
+                                .font(.caption)
+                                .foregroundStyle(CloudlessTheme.warningText)
+                                .accessibilityHidden(true)
+                            Text("Unsaved chat history")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(CloudlessTheme.inkPrimary)
+                        }
+                        Text(error)
+                            .font(.caption)
+                            .foregroundStyle(CloudlessTheme.inkSecondary)
+                        HStack(spacing: 12) {
                             Button("Retry") { vm.saveHistory() }
+                                .buttonStyle(.bordered)
                             Button("Export") { prepareArchive(vm.conversations) }
+                                .buttonStyle(.bordered)
                         }
                     }
-                    .padding(8)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
+                    .background(CloudlessTheme.surface)
+                    .overlay(alignment: .top) { Divider().overlay(CloudlessTheme.hairline) }
+                    .accessibilityElement(children: .contain)
                 }
 
                 if let err = vm.activeGenerationError {
@@ -334,6 +354,7 @@ public struct ChatView: View {
                         Image(systemName: "square.and.pencil")
                             .foregroundStyle(CloudlessTheme.inkPrimary)
                     }
+                    .keyboardShortcut("n", modifiers: .command)
                     .accessibilityLabel("New chat")
 
                     Button {
@@ -342,6 +363,7 @@ public struct ChatView: View {
                         Image(systemName: "slider.horizontal.3")
                             .foregroundStyle(CloudlessTheme.inkPrimary)
                     }
+                    .keyboardShortcut(",", modifiers: .command)
                     .accessibilityLabel("Settings")
                 }
             }
@@ -358,6 +380,7 @@ public struct ChatView: View {
                         BrandMark(size: 26)
                         Text("New conversation")
                             .font(.system(.title2, weight: .semibold))
+                            .accessibilityAddTraits(.isHeader)
                             .foregroundStyle(CloudlessTheme.inkPrimary)
                     }
                     Text(vm.statusCaption)
@@ -576,7 +599,7 @@ public struct ChatView: View {
             }
             .onChange(of: "\(conv.messages.last?.content ?? "")\(conv.messages.last?.pictureFile ?? "")") { _, _ in
                 if let lastID = conv.messages.last?.id {
-                    withAnimation(.easeOut(duration: 0.15)) {
+                    withAnimation(reduceMotion ? nil : .easeOut(duration: 0.15)) {
                         proxy.scrollTo(lastID, anchor: .bottom)
                     }
                 }
@@ -588,7 +611,8 @@ public struct ChatView: View {
         HStack(spacing: 8) {
             Image(systemName: "exclamationmark.triangle")
                 .font(.caption)
-                .foregroundStyle(CloudlessTheme.sunGold)
+                .foregroundStyle(CloudlessTheme.warningText)
+                .accessibilityHidden(true)
             Text(message)
                 .font(.caption)
                 .foregroundStyle(CloudlessTheme.inkPrimary)
@@ -635,7 +659,11 @@ public struct ChatView: View {
                     } label: {
                         Label(vm.settings.webSearchEnabled ? "Auto web" : "Local only", systemImage: "globe")
                             .font(.caption)
+                            .frame(minHeight: 44)
+                            .contentShape(Rectangle())
+                            .padding(.vertical, dynamicTypeSize.isAccessibilitySize ? 0 : -10)
                     }
+                    .accessibilityLabel("Web search, \(vm.settings.webSearchEnabled ? "automatic" : "local only")")
                     .accessibilityHint("Edit a query and search DuckDuckGo once")
                     .disabled(vm.isGenerating)
                     .sheet(isPresented: $searchOnceShown) {
@@ -736,6 +764,7 @@ public struct ChatView: View {
             .clipShape(Capsule())
             .overlay(Capsule().stroke(CloudlessTheme.hairline, lineWidth: 1))
         }
+        .accessibilityLabel("Model, \(vm.modelSelection.displayName)")
         #if os(macOS)
         .buttonStyle(.plain)
         #endif

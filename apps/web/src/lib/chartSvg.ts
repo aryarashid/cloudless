@@ -327,6 +327,24 @@ function barPath(x: number, width: number, from: number, to: number): string {
   );
 }
 
+function pointMarker(x: number, y: number, r: number, seriesIndex: number, fill: string, stroke: string, strokeWidth: number): string {
+  const shape = seriesIndex % 4;
+  if (shape === 1) {
+    const s = r * 1.7;
+    return `<rect x="${n(x - s / 2)}" y="${n(y - s / 2)}" width="${n(s)}" height="${n(s)}" rx="1" fill="${fill}" stroke="${stroke}" stroke-width="${strokeWidth}"/>`;
+  }
+  if (shape === 2) {
+    const d = r * 1.25;
+    return `<polygon points="${n(x)},${n(y - d)} ${n(x + d)},${n(y)} ${n(x)},${n(y + d)} ${n(x - d)},${n(y)}" fill="${fill}" stroke="${stroke}" stroke-width="${strokeWidth}"/>`;
+  }
+  if (shape === 3) {
+    const h = r * 1.3;
+    const w = r * 1.25;
+    return `<polygon points="${n(x)},${n(y - h)} ${n(x + w)},${n(y + h * 0.85)} ${n(x - w)},${n(y + h * 0.85)}" fill="${fill}" stroke="${stroke}" stroke-width="${strokeWidth}"/>`;
+  }
+  return `<circle cx="${n(x)}" cy="${n(y)}" r="${n(r)}" fill="${fill}" stroke="${stroke}" stroke-width="${strokeWidth}"/>`;
+}
+
 export interface DrawOptions {
   /** The label being pointed at, or -1. */
   active?: number;
@@ -418,7 +436,7 @@ export function drawCartesian(
         }
         for (const [x, y] of run) {
           if (showDots || run.length === 1) {
-            out.push(`<circle cx="${n(x)}" cy="${n(y)}" r="2.75" fill="${color}" stroke="${palette.bg}" stroke-width="1.5"/>`);
+            out.push(pointMarker(x, y, 2.75, at, color, palette.bg, 1.5));
           }
         }
       }
@@ -427,7 +445,7 @@ export function drawCartesian(
       spec.series.forEach((series, at) => {
         const value = series.values[active];
         if (value === null || value === undefined) return;
-        out.push(`<circle cx="${n(layout.xs[active] ?? 0)}" cy="${n(layout.yOf(value))}" r="4.5" fill="${seriesColor(palette, at)}" stroke="${palette.bg}" stroke-width="2"/>`);
+        out.push(pointMarker(layout.xs[active] ?? 0, layout.yOf(value), 4.5, at, seriesColor(palette, at), palette.bg, 2));
       });
     }
   }

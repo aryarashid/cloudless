@@ -38,11 +38,23 @@ export default defineConfig({
     target: "es2022",
     rollupOptions: {
       output: {
+        manualChunks(id) {
+          if (!id.includes("node_modules")) return;
+          if (/node_modules\/(?:\.pnpm\/[^/]+\/node_modules\/)?(?:react|react-dom|scheduler)\//.test(id)) {
+            return "vendor-react";
+          }
+          if (/node_modules\/(?:\.pnpm\/[^/]+\/node_modules\/)?(?:react-markdown|remark-|rehype-|micromark|mdast-|hast-|unist-|unified|vfile|property-information|zwitch|decode-named-character-reference|character-entities|comma-separated-tokens|space-separated-tokens|html-url-attributes|ccount|escape-string-regexp|markdown-table|longest-streak|devlop|trim-lines)/.test(id)) {
+            return "vendor-markdown";
+          }
+          if (/node_modules\/(?:\.pnpm\/[^/]+\/node_modules\/)?(?:@base-ui\/|@floating-ui\/|tabbable|tailwind-merge)/.test(id)) {
+            return "vendor-ui";
+          }
+        },
         // Tesseract appends the language code and extension to a directory URL.
         assetFileNames: (asset) => asset.names.includes("eng.traineddata.gz")
           ? "assets/ocr-eng-1.0.0/eng.traineddata.gz" : "assets/[name]-[hash][extname]",
       },
     },
-    chunkSizeWarningLimit: 900,
+    chunkSizeWarningLimit: 600,
   },
 });

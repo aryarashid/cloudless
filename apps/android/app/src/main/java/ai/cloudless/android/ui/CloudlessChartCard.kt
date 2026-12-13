@@ -38,6 +38,10 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
@@ -72,7 +76,8 @@ fun CloudlessChartCard(spec: CloudlessChartSpec) {
                         text = spec.title,
                         fontSize = 15.sp,
                         fontWeight = FontWeight.SemiBold,
-                        color = palette.inkPrimary
+                        color = palette.inkPrimary,
+                        modifier = Modifier.semantics { heading() }
                     )
                     if (!spec.subtitle.isNullOrBlank()) {
                         Text(
@@ -104,12 +109,11 @@ fun CloudlessChartCard(spec: CloudlessChartSpec) {
                 ) {
                     legend.forEach { entry ->
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                            Box(
-                                modifier = Modifier
-                                    .size(7.dp)
-                                    .clip(CircleShape)
-                                    .background(colors[entry.colorIndex % colors.size])
-                            )
+                            val swatchColor = colors[entry.colorIndex % colors.size]
+                            val shapeIdx = if (spec.type.equals("line", ignoreCase = true) || spec.type.equals("area", ignoreCase = true)) entry.colorIndex % 4 else 0
+                            Canvas(modifier = Modifier.size(8.dp)) {
+                                drawSeriesMarker(swatchColor, Offset(size.width / 2f, size.height / 2f), size.minDimension / 2f, shapeIdx)
+                            }
                             Text(entry.label, fontSize = 12.sp, color = palette.inkSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
@@ -178,7 +182,8 @@ private fun ToggleChip(label: String, selected: Boolean, onClick: () -> Unit) {
         modifier = Modifier
             .clip(RoundedCornerShape(6.dp))
             .background(if (selected) palette.canvas else androidx.compose.ui.graphics.Color.Transparent)
-            .clickable(onClick = onClick)
+            .clickable(role = Role.Tab, onClick = onClick)
+            .semantics { this.selected = selected }
             .padding(horizontal = 10.dp, vertical = 4.dp)
     ) {
         Text(
@@ -236,7 +241,7 @@ private fun LineCanvas(spec: CloudlessChartSpec, colors: List<androidx.compose.u
                         path.lineTo(x, y)
                         fillPath.lineTo(x, y)
                     }
-                    drawCircle(color, radius = 5f, center = Offset(x, y))
+                    drawSeriesMarker(color, Offset(x, y), 5.5f, sIdx % 4)
                 }
                 if (filled && s.values.isNotEmpty()) {
                     val lastX = size.width * ((s.values.size - 1).toFloat() / (count - 1).toFloat())
@@ -250,6 +255,43 @@ private fun LineCanvas(spec: CloudlessChartSpec, colors: List<androidx.compose.u
         if (spec.labels.isNotEmpty()) {
             AxisLabels(spec.labels) { index -> index.toFloat() / (count - 1).toFloat() }
         }
+    }
+}
+
+private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawSeriesMarker(
+    color: androidx.compose.ui.graphics.Color,
+    center: Offset,
+    radius: Float,
+    shape: Int
+) {
+    when (shape % 4) {
+        1 -> {
+            val side = radius * 1.75f
+            drawRect(color, topLeft = Offset(center.x - side / 2f, center.y - side / 2f), size = Size(side, side))
+        }
+        2 -> {
+            val d = radius * 1.25f
+            val path = Path().apply {
+                moveTo(center.x, center.y - d)
+                lineTo(center.x + d, center.y)
+                lineTo(center.x, center.y + d)
+                lineTo(center.x - d, center.y)
+                close()
+            }
+            drawPath(path, color)
+        }
+        3 -> {
+            val h = radius * 1.3f
+            val w = radius * 1.25f
+            val path = Path().apply {
+                moveTo(center.x, center.y - h)
+                lineTo(center.x + w, center.y + h * 0.85f)
+                lineTo(center.x - w, center.y + h * 0.85f)
+                close()
+            }
+            drawPath(path, color)
+        }
+        else -> drawCircle(color, radius = radius, center = center)
     }
 }
 

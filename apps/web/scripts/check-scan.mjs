@@ -64,13 +64,50 @@ try {
     pdf += `xref\n0 ${offsets.length}\n${offsets.join("\n")}\ntrailer\n<< /Size ${offsets.length} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
     const file = new File([Uint8Array.from(pdf, (c) => c.charCodeAt(0))], "invoice.pdf", { type: "application/pdf" });
     const progress = [];
-    const { readScannedPdf } = await import(url);
-    return { text: await readScannedPdf(file, (n, total) => progress.push([n, total])), progress };
+    const { readScannedPdf, readImageText } = await import(url);
+    const pdfText = await readScannedPdf(file, (n, total) => progress.push([n, total]));
+
+    async function pngFile(name, width, height, draw) {
+      const canvas = document.createElement("canvas");
+      canvas.width = width; canvas.height = height;
+      const ctx = canvas.getContext("2d");
+      ctx.fillStyle = "white"; ctx.fillRect(0, 0, width, height);
+      ctx.fillStyle = "black";
+      draw(ctx);
+      const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/png"));
+      return new File([blob], name, { type: "image/png" });
+    }
+
+    // Small-text regression fixture (400 x 160) matching the product audit case.
+    const small = await pngFile("small-number.png", 400, 160, (ctx) => {
+      ctx.font = "28px Arial";
+      ctx.fillText("Order 42", 40, 92);
+    });
+    const smallText = await readImageText(small);
+
+    // Common multi-line receipt fixture.
+    const receipt = await pngFile("receipt.png", 440, 320, (ctx) => {
+      ctx.font = "bold 24px Arial";
+      ctx.fillText("CEDAR CAFE", 32, 52);
+      ctx.font = "20px monospace";
+      ctx.fillText("Latte          5.50", 32, 110);
+      ctx.fillText("Sandwich      11.25", 32, 150);
+      ctx.fillText("Tax            1.70", 32, 190);
+      ctx.fillText("TOTAL         18.45", 32, 248);
+    });
+    const receiptText = await readImageText(receipt);
+
+    return { text: pdfText, progress, smallText, receiptText };
   }, `${origin}/assets/${chunk}`);
   assert.match(result.text, /\[Page 1\]\s+Invoice 471\s+\[Page 2\]\s+Balance 829/);
   assert.deepEqual(result.progress.at(-1), [2, 2]);
+  assert.match(result.smallText, /Order\s+42/);
+  assert.match(result.receiptText, /CEDAR\s+CAFE/i);
+  assert.match(result.receiptText, /18\.45/);
   assert.deepEqual(outside, []);
   console.log(result.text);
+  console.log("Small image OCR:", result.smallText);
+  console.log("Receipt OCR:", result.receiptText.replace(/\s+/g, " "));
 } finally {
   await browser?.close();
   await new Promise((resolve) => server.close(resolve));

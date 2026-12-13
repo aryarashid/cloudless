@@ -71,6 +71,7 @@ public struct CloudlessChartView: View {
             Text(spec.title)
                 .font(.system(.subheadline, weight: .semibold))
                 .foregroundStyle(CloudlessTheme.inkPrimary)
+                .accessibilityAddTraits(.isHeader)
             if let subtitle = spec.subtitle, !subtitle.isEmpty {
                 Text(subtitle)
                     .font(.caption)
@@ -150,6 +151,7 @@ public struct CloudlessChartView: View {
                 )
                 .foregroundStyle(by: .value("Series", pt.series))
                 .lineStyle(StrokeStyle(lineWidth: 2))
+                .symbol(by: .value("Series", pt.series))
             }
             .chartForegroundStyleScale(domain: colorDomain, range: colorRange)
             .frame(height: 196)
@@ -161,7 +163,7 @@ public struct CloudlessChartView: View {
                 )
                 .foregroundStyle(by: .value("Series", pt.series))
                 .lineStyle(StrokeStyle(lineWidth: 2.2))
-                .symbol(Circle().strokeBorder(lineWidth: 1.5))
+                .symbol(by: .value("Series", pt.series))
             }
             .chartForegroundStyleScale(domain: colorDomain, range: colorRange)
             .frame(height: 196)

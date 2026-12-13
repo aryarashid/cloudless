@@ -133,7 +133,15 @@ const CHIP_REMOVE =
   "flex shrink-0 items-center justify-center outline-none transition-[background-color,color,opacity] duration-150 focus-visible:ring-2 focus-visible:ring-ring";
 
 /** A picture the model will look at, shown as itself. */
-function PictureChip({ file, onRemove }: { file: ChatAttachment; onRemove: () => void }) {
+function PictureChip({
+  file,
+  onRemove,
+  onReadText,
+}: {
+  file: ChatAttachment;
+  onRemove: () => void;
+  onReadText?: () => void;
+}) {
   return (
     <li className="group/picture relative size-14 shrink-0 animate-fade overflow-hidden rounded-lg border bg-background">
       <img
@@ -144,6 +152,20 @@ function PictureChip({ file, onRemove }: { file: ChatAttachment; onRemove: () =>
         src={file.dataUrl}
         title={`${file.name}, ${formatFileSize(file.size)}`}
       />
+      {onReadText && (
+        <button
+          aria-label={`Read text from ${file.name}`}
+          className={cn(
+            CHIP_REMOVE,
+            "absolute bottom-0.5 left-0.5 size-5 rounded-full bg-black/55 text-white opacity-0 hover:bg-black/75 focus-visible:opacity-100 group-hover/picture:opacity-100 pointer-coarse:opacity-100",
+          )}
+          onClick={onReadText}
+          title="Read English text offline"
+          type="button"
+        >
+          <FileTextIcon aria-hidden="true" className="size-3" strokeWidth={2.25} />
+        </button>
+      )}
       <button
         aria-label={`Remove ${file.name}`}
         className={cn(
@@ -550,14 +572,15 @@ export function Composer({
     if (scan && activeScan.current) { showToast("Finish reading the current scan first."); return; }
 
     if (files.length === 0) return;
+    const scanningPicture = scan && files.some((file) => !isDocumentFile(file));
     const controller = scan ? new AbortController() : null;
     if (controller) {
       activeScan.current = controller;
-      setScanProgress({ draft, label: "Opening scanned PDF" });
+      setScanProgress({ draft, label: scanningPicture ? "Reading text from picture" : "Opening scanned PDF" });
     }
     // The read knows which draft its files belong to, even if that draft moves to a new chat
     // before the files are ready.
-    const read = beginDraftRead(draft, files.length, files.filter(isDocumentFile).length);
+    const read = beginDraftRead(draft, files.length, files.filter((file) => scan || isDocumentFile(file)).length);
     readsChanged((count) => count + 1);
     // The files attached right now only help the read skip what is plainly a repeat. Whether each
     // new file fits is decided afresh below, against whatever is attached when the read is done.
@@ -571,9 +594,22 @@ export function Composer({
           else showToast("Return to the original chat and attach the scan again.");
         } },
       }),
+      offerImageOcr: (file) => showToast(`“${file.name}” can't be viewed by the active model.`, {
+        detail: "Read English text privately on this computer, or switch to a vision model.",
+        durationMs: 30_000,
+        action: { label: "Read text offline", onAction: () => {
+          if (read.key === draftKeyRef.current) addFiles([file], true, read.key);
+          else showToast("Return to the original chat and attach the picture again.");
+        } },
+      }),
       scanPdf: scan ? async (file) => {
         const { readScannedPdf } = await import("~/lib/scannedPdf");
         return readScannedPdf(file, (page, total) => setScanProgress({ draft: read.key, label: `Reading scan · page ${page} of ${total}` }), controller?.signal);
+      } : undefined,
+      scanImage: scan ? async (file) => {
+        const { readImageText } = await import("~/lib/scannedPdf");
+        setScanProgress({ draft: read.key, label: `Reading text · ${file.name}` });
+        return readImageText(file, controller?.signal);
       } : undefined,
     })
       .then(({ attachments: added, problems }) => {
@@ -626,6 +662,22 @@ export function Composer({
   const removeFile = (file: ChatAttachment) => {
     commitFiles(draftKeyRef.current, (current) => current.filter((entry) => entry !== file));
     field.current?.focus();
+  };
+
+  const readPictureText = async (file: ChatAttachment) => {
+    if (!file.dataUrl || activeScan.current) {
+      if (activeScan.current) showToast("Finish reading the current scan first.");
+      return;
+    }
+    const draft = draftKeyRef.current;
+    try {
+      const response = await fetch(file.dataUrl);
+      const blob = await response.blob();
+      const imageFile = new File([blob], file.name, { type: file.mimeType || blob.type || "image/png" });
+      addFiles([imageFile], true, draft);
+    } catch {
+      showToast(`“${file.name}” couldn't be read.`);
+    }
   };
 
   /** Brings the waiting message back into the box, ahead of anything typed since. */
@@ -880,7 +932,12 @@ export function Composer({
           {attachments.map((file, index) =>
             // Two different files can share a name and a size, so the position keeps the keys apart.
             isImageAttachment(file) ? (
-              <PictureChip file={file} key={`${index}:${file.name}:${file.size}`} onRemove={() => removeFile(file)} />
+              <PictureChip
+                file={file}
+                key={`${index}:${file.name}:${file.size}`}
+                onReadText={attachments.length < MAX_ATTACHMENTS ? () => void readPictureText(file) : undefined}
+                onRemove={() => removeFile(file)}
+              />
             ) : (
               <FileChip file={file} key={`${index}:${file.name}:${file.size}`} onRemove={() => removeFile(file)} />
             ),

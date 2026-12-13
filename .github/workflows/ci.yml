@@ -15,8 +15,6 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: pnpm/action-setup@v6
-        with:
-          version: 10.34.6
       - uses: actions/setup-node@v7
         with:
           node-version: 24
@@ -69,8 +67,6 @@ jobs:
           xcodebuild -project Cloudless.xcodeproj -scheme Cloudless \
             -destination "generic/platform=iOS" CODE_SIGNING_ALLOWED=NO build | tail -n 60
       - uses: pnpm/action-setup@v6
-        with:
-          version: 10.34.6
       - uses: actions/setup-node@v7
         with:
           node-version: 24

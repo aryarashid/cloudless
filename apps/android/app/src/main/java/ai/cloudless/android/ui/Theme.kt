@@ -10,6 +10,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -31,6 +32,7 @@ data class CloudlessPalette(
     val inkMuted: Color,
     val accent: Color,
     val sunGold: Color,
+    val warningText: Color,
     val userBubble: Color,
     val chartCobalt: Color,
     val chartAmber: Color,
@@ -48,6 +50,7 @@ internal val DaylightPalette = CloudlessPalette(
     inkMuted = Color(0xFF696E7C),
     accent = Color(0xFF1D4ED8),
     sunGold = Color(0xFFD48B22),
+    warningText = Color(0xFF8F5A0A),
     userBubble = Color(0xFFEFF1F5),
     chartCobalt = Color(0xFF1E3A8A),
     chartAmber = Color(0xFFB45309),
@@ -62,9 +65,10 @@ internal val TwilightPalette = CloudlessPalette(
     hairline = Color(0xFF26272E),
     inkPrimary = Color(0xFFF3F4F6),
     inkSecondary = Color(0xFF9CA0AE),
-    inkMuted = Color(0xFF7F8493),
+    inkMuted = Color(0xFF9095A4),
     accent = Color(0xFF60A5FA),
     sunGold = Color(0xFFE5AA47),
+    warningText = Color(0xFFE5AA47),
     userBubble = Color(0xFF1E2028),
     chartCobalt = Color(0xFF60A5FA),
     chartAmber = Color(0xFFF59E0B),
@@ -115,7 +119,7 @@ fun CloudlessTheme(
 @Composable
 fun BrandMark(size: Dp = 20.dp) {
     val palette = LocalCloudlessPalette.current
-    Canvas(modifier = Modifier.size(size)) {
+    Canvas(modifier = Modifier.size(size).clearAndSetSemantics {}) {
         val s = this.size.minDimension
         drawCircle(
             color = palette.sunGold,
@@ -136,7 +140,7 @@ fun BrandMark(size: Dp = 20.dp) {
 @Composable
 fun RoleGlyph(role: ModelRole?, size: Dp = 14.dp) {
     val palette = LocalCloudlessPalette.current
-    Canvas(modifier = Modifier.size(size)) {
+    Canvas(modifier = Modifier.size(size).clearAndSetSemantics {}) {
         val s = this.size.minDimension
         if (role != null) {
             val heights = floatArrayOf(0.42f, 0.70f, 1.0f)

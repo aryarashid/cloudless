@@ -25,4 +25,4 @@ sh scripts/build-mac-store-picture.sh
 python3 scripts/build-mac-store-mlx.py
 cd apps/desktop
 CSC_IDENTITY_AUTO_DISCOVERY=false run_pnpm exec electron-builder --mac mas --universal \
-  --config electron-builder.mas.yml --config.extraMetadata.version="$MARKETING_VERSION"
+  --config electron-builder.mas.yml --config.extraMetadata.version="$MARKETING_VERSION" --publish never
