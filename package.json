@@ -23,7 +23,7 @@
     "playwright-core": "1.66.0",
     "tsx": "^4.19.3",
     "typescript": "^5.8.2",
-    "vitest": "^4.1.12"
+    "vitest": "^5.1.2"
   },
   "packageManager": "pnpm@10.34.6",
   "engines": {
