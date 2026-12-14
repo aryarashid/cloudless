@@ -54,6 +54,8 @@ export interface HardwareProfile {
   /** Detected dedicated GPU memory (or usable Apple Silicon unified GPU budget) in GB, when known. */
   gpuMemoryGB?: number;
   isAppleSilicon: boolean;
+  /** The macOS product version, for example "26.2", when this is a Mac and it could be read. */
+  macOSVersion?: string;
   tier: HardwareTier;
   tierLabel: string;
   summary: string;

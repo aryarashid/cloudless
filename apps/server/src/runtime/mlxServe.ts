@@ -46,6 +46,15 @@ export function macOSRunsMlxServe(version: readonly [number, number] | null): bo
   return major > needMajor || (major === needMajor && minor >= needMinor);
 }
 
+/**
+ * Whether this copy of Cloudless may run mlx-serve on this macOS. It is a direct-download feature (the
+ * Mac App Store build has no sandboxed helper for it yet) and needs macOS 26.2.
+ */
+export function mlxServeAllowed(env: NodeJS.ProcessEnv, version: readonly [number, number] | null): boolean {
+  if (env.CLOUDLESS_MAC_APP_STORE === "1" || env.CLOUDLESS_DISABLE_MLX_SERVE === "1") return false;
+  return macOSRunsMlxServe(version);
+}
+
 /** The macOS product version from `sw_vers`, or null off macOS or when it cannot be read. */
 export async function detectMacOSVersion(platform: NodeJS.Platform = process.platform): Promise<[number, number] | null> {
   if (platform !== "darwin") return null;

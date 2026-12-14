@@ -42,7 +42,7 @@ import {
   buildMlxServeArgs,
   detectMacOSVersion,
   ensureMlxServe,
-  macOSRunsMlxServe,
+  mlxServeAllowed,
   MLX_SERVE_KEY_ENV,
 } from "./mlxServe.js";
 import {
@@ -558,8 +558,7 @@ export class MlxRuntime extends EventEmitter {
    */
   longContextTier(modelId: string): LongContextTier | null {
     if (!this.isSupported()) return null;
-    if (process.env.CLOUDLESS_MAC_APP_STORE === "1" || process.env.CLOUDLESS_DISABLE_MLX_SERVE === "1") return null;
-    if (!macOSRunsMlxServe(this.macOSVersion)) return null;
+    if (!mlxServeAllowed(process.env, this.macOSVersion)) return null;
     return longContextTierFor(modelId, this.hardware.totalMemoryGB);
   }
 

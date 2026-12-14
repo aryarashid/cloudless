@@ -8,6 +8,7 @@ import type {
   ModelRole,
 } from "@cloudless/shared";
 import { smartBudgetGB } from "../storage/storageBudget.js";
+import { mlxServeAllowed, parseMacOSVersion } from "../runtime/mlxServe.js";
 import { longContextNote } from "./longContext.js";
 
 const GiB = 1024 ** 3;
@@ -287,7 +288,9 @@ export function rankModelForHardware(
       (model.specialty ? 2 : 0),
   );
 
-  const contextNote = hardware.isAppleSilicon ? longContextNote(model.id, ramGB) : null;
+  const contextNote = hardware.isAppleSilicon
+    ? longContextNote(model.id, ramGB, mlxServeAllowed(process.env, parseMacOSVersion(hardware.macOSVersion)))
+    : null;
   return {
     score: overallScore,
     fit,

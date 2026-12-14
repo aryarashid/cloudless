@@ -60,6 +60,7 @@ describe("long-context tiers", () => {
         expect(CONTEXT_WINDOW_CHOICES).toContain(tier.maxTokens);
         expect(tier.automaticTokens).toBeLessThanOrEqual(tier.maxTokens);
         expect(tier.note).not.toMatch(/TBD|—/);
+        expect(tier.llamaNote).not.toMatch(/TBD|—/);
         expect(tier.pack.revision).toMatch(/^[0-9a-f]{40}$/);
         expect(tier.pack.files).toContain("config.json");
         expect(tier.pack.files).toContain("model.safetensors.index.json");
@@ -133,9 +134,25 @@ describe("long-context windows in the profiler", () => {
     expect(automaticContextWindowFor(qwen4, { tier: "workstation", totalMemoryGB: 128 }, { CLOUDLESS_DEV_CONTEXT_CAP: "8192" })).toBe(8192);
   });
 
-  it("describes long context in the model list on Apple silicon only", () => {
-    const hardware = { tier: "workstation", totalMemoryGB: 128, isAppleSilicon: true, cpuModel: "Apple M5 Max", gpuAcceleration: "metal" } as never;
-    expect(rankModelForHardware(qwen4, hardware).contextNote).toBe(longContextNote(QWEN4, 128));
+  it("describes long context in the model list on Apple silicon only, with the engine's read times", () => {
+    const mac = { tier: "workstation", totalMemoryGB: 128, isAppleSilicon: true, cpuModel: "Apple M5 Max", gpuAcceleration: "metal" };
+    const fastNote = longContextNote(QWEN4, 128, true);
+    const llamaNote = longContextNote(QWEN4, 128, false);
+    expect(fastNote).not.toBe(llamaNote);
+    expect(llamaNote).toMatch(/llama\.cpp/);
+    const previous = process.env.CLOUDLESS_MAC_APP_STORE;
+    try {
+      delete process.env.CLOUDLESS_MAC_APP_STORE;
+      expect(rankModelForHardware(qwen4, { ...mac, macOSVersion: "26.2" } as never).contextNote).toBe(fastNote);
+      expect(rankModelForHardware(qwen4, { ...mac, macOSVersion: "26.1" } as never).contextNote).toBe(llamaNote);
+      expect(rankModelForHardware(qwen4, mac as never).contextNote).toBe(llamaNote);
+      process.env.CLOUDLESS_MAC_APP_STORE = "1";
+      expect(rankModelForHardware(qwen4, { ...mac, macOSVersion: "26.2" } as never).contextNote).toBe(llamaNote);
+    } finally {
+      if (previous === undefined) delete process.env.CLOUDLESS_MAC_APP_STORE;
+      else process.env.CLOUDLESS_MAC_APP_STORE = previous;
+    }
+    expect(longContextNote(QWEN4, 48, true)).toBe(longContextNote(QWEN4, 48, false));
     const pc = { tier: "workstation", totalMemoryGB: 128, isAppleSilicon: false, cpuModel: "x", gpuAcceleration: "cuda" } as never;
     expect(rankModelForHardware(qwen4, pc).contextNote).toBeUndefined();
   });

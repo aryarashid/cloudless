@@ -6,6 +6,7 @@ import path from "node:path";
 import { promisify } from "node:util";
 import type { GpuAcceleration, HardwareProfile, HardwareTier } from "@cloudless/shared";
 import { longContextMaxTokens, longContextTierFor } from "../models/longContext.js";
+import { detectMacOSVersion } from "../runtime/mlxServe.js";
 
 const execFileAsync = promisify(execFile);
 const GB = 1024 ** 3;
@@ -465,11 +466,12 @@ export async function detectHardware(dataDir?: string): Promise<DetectedHardware
   const totalMemoryBytes = os.totalmem();
   const totalMemoryGB = Math.round(totalMemoryBytes / GB);
 
-  const [cpuModel, availableBytes, freeDiskBytes, gpu] = await Promise.all([
+  const [cpuModel, availableBytes, freeDiskBytes, gpu, macOSVersion] = await Promise.all([
     detectCpuModel(),
     detectAvailableMemoryBytes(totalMemoryBytes),
     getFreeDiskBytes(dataDir ?? os.homedir()),
     detectGpu(isAppleSilicon),
+    detectMacOSVersion(platform),
   ]);
 
   const cpuCores = os.availableParallelism?.() ?? os.cpus().length;
@@ -493,6 +495,7 @@ export async function detectHardware(dataDir?: string): Promise<DetectedHardware
     gpuName,
     ...(gpuMemoryGB !== undefined ? { gpuMemoryGB } : {}),
     isAppleSilicon,
+    ...(macOSVersion ? { macOSVersion: macOSVersion.join(".") } : {}),
     tier,
     tierLabel,
     summary: buildSummary(cpuModel, totalMemoryGB, isAppleSilicon, gpuName, gpu.gpuAcceleration),
