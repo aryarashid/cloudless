@@ -54,6 +54,8 @@ export interface HardwareProfile {
   /** Detected dedicated GPU memory (or usable Apple Silicon unified GPU budget) in GB, when known. */
   gpuMemoryGB?: number;
   isAppleSilicon: boolean;
+  /** The macOS product version, for example "26.2", when this is a Mac and it could be read. */
+  macOSVersion?: string;
   tier: HardwareTier;
   tierLabel: string;
   summary: string;
@@ -111,6 +113,8 @@ export interface ModelMachineRank {
   speedEstimate: "fast" | "steady" | "slow";
   /** Role-specific suitability scores (0–100) used when picking Fast, Balanced and Smart. */
   roleScores: Record<ModelRole, number>;
+  /** For a long-context model: the windows this computer gets, their memory and speed, in plain words. */
+  contextNote?: string;
 }
 
 /** Status of the local model catalog and its optional background updates. */

@@ -236,6 +236,9 @@ function ModelRow({
           {model.status !== "downloading" && model.status !== "verifying" && (
             <p className="mt-0.5 text-secondary-label text-xs tabular-nums">{meta}</p>
           )}
+          {model.rank?.contextNote && (
+            <p className="mt-0.5 text-secondary-label text-xs leading-4.5">{model.rank.contextNote}</p>
+          )}
         </div>
 
         <div className="flex shrink-0 items-center gap-1.5">

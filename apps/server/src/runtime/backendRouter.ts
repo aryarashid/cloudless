@@ -24,6 +24,8 @@ export interface MlxEngine extends EventEmitter {
   installMlx(onProgress?: (progress: number, detail: string) => void, signal?: AbortSignal): Promise<MlxDetection>;
   getInstallState?(): { installing: boolean; progress: number; detail: string };
   isServing(modelId: string): boolean;
+  /** Has an engine and weights for this model on this Mac (mlx_lm.server, or mlx-serve for long context). */
+  canServe?(modelId: string): boolean;
   supportsThinkingChoice?(modelId: string, choice: string): Promise<boolean | undefined>;
   getActiveModelId(): string | null;
   getLoadingModelId(): string | null;
@@ -164,8 +166,7 @@ export class AdaptiveInferenceRouter extends EventEmitter implements ILlamaRunti
       this.hardware.isAppleSilicon &&
       this.preference !== "llama" &&
       this.mlx.isAvailable() &&
-      getMlxRepoForModel(modelId) !== null &&
-      !isMlxUnloadable(modelId) &&
+      (this.mlx.canServe ? this.mlx.canServe(modelId) : getMlxRepoForModel(modelId) !== null && !isMlxUnloadable(modelId)) &&
       !this.mlxFailed.has(modelId)
     );
   }

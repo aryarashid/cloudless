@@ -1,0 +1,31 @@
+### mlx-serve
+== cache reuse when the level changes between requests on the same long prompt
+  low    prompt_tokens=27772 cached=0 seconds=6.1
+  low    prompt_tokens=27772 cached=27741 seconds=0.1
+  high   prompt_tokens=27772 cached=0 seconds=7.5
+  off    prompt_tokens=27773 cached=0 seconds=7.5
+  None   prompt_tokens=27772 cached=0 seconds=7.6
+== reasoning length per level (same puzzle, temperature 0)
+  off    reasoning_chars=     0 completion_tokens=109 answer='÷ 2 = 18 sold → 36 − 18 = **18**\n\n**18**' 0.7s
+  low    reasoning_chars=   194 completion_tokens=160 answer='f: 36 ÷ 2 = 18 sold → **18 sheep left**.' 1.1s
+  high   reasoning_chars=   412 completion_tokens=303 answer='6 − 18 = **18 sheep**\n\n## Answer: **18**' 1.8s
+  xhigh  reasoning_chars=   553 completion_tokens=343 answer='6 − 18 = **18 sheep**\n\n## Answer: **18**' 2.2s
+### llama-server
+== rendered prompt head per level (llama-server /apply-template)
+  None   '<|im_start|>system\nReasoning effort is set to high.<|im_end|' ... tail 't|>assistant\n<think>'
+  off    '<|im_start|>system\nReasoning effort is set to off.<|im_end|>' ... tail 'tant\n<think></think>'
+  low    '<|im_start|>system\nReasoning effort is set to low.<|im_end|>' ... tail 't|>assistant\n<think>'
+  high   '<|im_start|>system\nReasoning effort is set to high.<|im_end|' ... tail 't|>assistant\n<think>'
+  xhigh  '<|im_start|>system\nReasoning effort is set to xhigh.<|im_end' ... tail 't|>assistant\n<think>'
+== cache reuse when the level changes between requests on the same long prompt
+  low    prompt_tokens=27772 cached=0 seconds=18.7
+  low    prompt_tokens=27772 cached=27768 seconds=0.0
+  high   prompt_tokens=27772 cached=0 seconds=20.2
+  off    prompt_tokens=27773 cached=0 seconds=20.6
+  None   prompt_tokens=27772 cached=27768 seconds=0.1
+== reasoning length per level (same puzzle, temperature 0)
+  off    reasoning_chars=     0 completion_tokens=106 answer='d → **18 remain**\n\nThe answer is **18**.' 1.4s
+  low    reasoning_chars=   142 completion_tokens=141 answer='ls half: 36 ÷ 2 = 18 sold → **18** sheep' 1.8s
+  high   reasoning_chars=   289 completion_tokens=201 answer='lf: 36 ÷ 2 = 18 sold → **18 sheep left**' 2.7s
+  xhigh  reasoning_chars=   421 completion_tokens=282 answer=' he sells 18 and keeps:\n\n## **18 sheep**' 3.7s
+done

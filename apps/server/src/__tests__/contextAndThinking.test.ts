@@ -8,6 +8,7 @@ import {
   CONTEXT_HIGH_PERCENT,
   decideThinkingMode,
   estimateTokens,
+  keepThinkingPromptHead,
   extractCompactionFacts,
   messageBudget,
   messageTokenCost,
@@ -75,6 +76,22 @@ const text = (message: ChatCompletionInputMessage | undefined) => (typeof messag
 /* ------------------------------------------------------------------------ */
 
 describe("decideThinkingMode", () => {
+  it("keeps a long chat's thinking steady when the template prints it first, unless the user chose", () => {
+    const late = { round: 11, maxRounds: 12, contextPercent: 90, isRepairOrContinuation: true, forceFinalRound: true };
+    expect(decideThinkingMode({ ...late, keepPromptHead: true })).toEqual({ enableThinking: undefined, reason: "keep_prompt_cache" });
+    expect(decideThinkingMode({ ...late, keepPromptHead: true, userOverride: false }).reason).toBe("user_override");
+    expect(decideThinkingMode(late).enableThinking).toBe(false);
+  });
+
+  it("only keeps the setting steady for long prompts with room left", () => {
+    const window = 524_288;
+    expect(keepThinkingPromptHead({ promptHead: true, usedTokens: 400_000, contextLength: window })).toBe(true);
+    expect(keepThinkingPromptHead({ promptHead: true, usedTokens: 4_000, contextLength: window })).toBe(false);
+    expect(keepThinkingPromptHead({ promptHead: true, usedTokens: 30_000, contextLength: 32_768 })).toBe(false);
+    expect(keepThinkingPromptHead({ promptHead: false, usedTokens: 400_000, contextLength: window })).toBe(false);
+    expect(keepThinkingPromptHead({ usedTokens: 400_000, contextLength: window })).toBe(false);
+  });
+
   it("keeps the model default on early rounds with room to spare", () => {
     expect(decideThinkingMode({ round: 0, maxRounds: 12, contextPercent: 10 })).toEqual({ enableThinking: undefined, reason: "model_default" });
     expect(decideThinkingMode({ round: 3, maxRounds: 12, contextPercent: 84 }).enableThinking).toBeUndefined();

@@ -5,6 +5,8 @@ import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import type { GpuAcceleration, HardwareProfile, HardwareTier } from "@cloudless/shared";
+import { longContextMaxTokens, longContextTierFor } from "../models/longContext.js";
+import { detectMacOSVersion } from "../runtime/mlxServe.js";
 
 const execFileAsync = promisify(execFile);
 const GB = 1024 ** 3;
@@ -79,7 +81,17 @@ export function effectiveContextLength(
   totalMemoryGB?: number,
   modelId?: string,
 ): number {
-  const cap = (modelId === undefined ? null : chosenContextWindowTokens(modelId)) ?? tierContextCap(tier, totalMemoryGB);
+  let cap: number;
+  if (modelId === undefined) {
+    cap = tierContextCap(tier, totalMemoryGB);
+  } else {
+    // A long-context model (see models/longContext.ts) gets its measured window on a large Mac, and
+    // a chosen window never goes past what this Mac's memory holds for it.
+    const longTier = longContextTierFor(modelId, totalMemoryGB);
+    cap = chosenContextWindowTokens(modelId) ?? longTier?.automaticTokens ?? tierContextCap(tier, totalMemoryGB);
+    const modelMax = longContextMaxTokens(modelId, totalMemoryGB);
+    if (modelMax !== null) cap = Math.min(cap, modelMax);
+  }
   return Math.min(contextLength, Math.max(2048, Math.min(cap, devContextCap(env))));
 }
 
@@ -91,11 +103,14 @@ export function maxContextFor(definition: { contextLength: number; nativeContext
 
 /** The window Cloudless picks for this model by itself, ignoring any choice the person made. */
 export function automaticContextWindowFor(
-  definition: { contextLength: number; nativeContextLength?: number },
+  definition: { id?: string; contextLength: number; nativeContextLength?: number },
   hardware: Pick<HardwareProfile, "tier" | "totalMemoryGB">,
   env: NodeJS.ProcessEnv = process.env,
 ): number {
-  return effectiveContextLength(Math.min(definition.contextLength, maxContextFor(definition)), hardware.tier, env, hardware.totalMemoryGB);
+  const length = Math.min(definition.contextLength, maxContextFor(definition));
+  const longTier = definition.id === undefined ? null : longContextTierFor(definition.id, hardware.totalMemoryGB);
+  if (longTier) return Math.min(length, Math.max(2048, Math.min(longTier.automaticTokens, devContextCap(env))));
+  return effectiveContextLength(length, hardware.tier, env, hardware.totalMemoryGB);
 }
 
 /**
@@ -451,11 +466,12 @@ export async function detectHardware(dataDir?: string): Promise<DetectedHardware
   const totalMemoryBytes = os.totalmem();
   const totalMemoryGB = Math.round(totalMemoryBytes / GB);
 
-  const [cpuModel, availableBytes, freeDiskBytes, gpu] = await Promise.all([
+  const [cpuModel, availableBytes, freeDiskBytes, gpu, macOSVersion] = await Promise.all([
     detectCpuModel(),
     detectAvailableMemoryBytes(totalMemoryBytes),
     getFreeDiskBytes(dataDir ?? os.homedir()),
     detectGpu(isAppleSilicon),
+    detectMacOSVersion(platform),
   ]);
 
   const cpuCores = os.availableParallelism?.() ?? os.cpus().length;
@@ -479,6 +495,7 @@ export async function detectHardware(dataDir?: string): Promise<DetectedHardware
     gpuName,
     ...(gpuMemoryGB !== undefined ? { gpuMemoryGB } : {}),
     isAppleSilicon,
+    ...(macOSVersion ? { macOSVersion: macOSVersion.join(".") } : {}),
     tier,
     tierLabel,
     summary: buildSummary(cpuModel, totalMemoryGB, isAppleSilicon, gpuName, gpu.gpuAcceleration),

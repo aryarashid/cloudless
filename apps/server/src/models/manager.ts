@@ -19,6 +19,7 @@ import {
   rankActiveCatalogForHardware,
   recommendModelsForHardware,
 } from "./catalog.js";
+import { longContextPackRepos } from "./longContext.js";
 import { pruneOrphanedMlxSharedBlobs } from "../storage/mlxCache.js";
 
 const GB = 1024 ** 3;
@@ -1477,8 +1478,9 @@ export class ModelManager extends EventEmitter implements IModelManager {
     ]) {
       if (target && path.resolve(target).startsWith(modelsDir)) await rm(target, { force: true });
     }
-    const mlxRepo = getMlxRepoForModel(modelId);
-    if (mlxRepo) {
+    // The MLX copy and any mlx-serve long-context weights go with the model.
+    for (const mlxRepo of new Set([getMlxRepoForModel(modelId), ...longContextPackRepos(modelId)])) {
+      if (!mlxRepo) continue;
       const mlxHubDir = path.resolve(this.paths.dataDir, "mlx-cache", "hub");
       const repoDirName = `models--${mlxRepo.replace(/\//g, "--")}`;
       const mlxRepoDir = path.resolve(mlxHubDir, repoDirName);

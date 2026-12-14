@@ -13,6 +13,7 @@ import {
   CONTEXT_WINDOW_CHOICES, type ModelControls, type ModelControlOptions,
 } from "@cloudless/shared";
 import { applyContextWindowSetting, automaticContextWindowFor, contextWindowFor, isChosenContextWindow, maxContextFor, MAX_CHOSEN_CONTEXT } from "../hardware/profiler.js";
+import { longContextMaxTokens } from "../models/longContext.js";
 import { controlsFor, isTemperature, readThinkingControls, supportedThinkingChoice, thinkingOptions } from "../runtime/modelControls.js";
 import { BUNDLED_CATALOG_UPDATED_AT } from "../models/catalog.js";
 import type { CatalogSyncService } from "../models/catalogSync.js";
@@ -36,6 +37,7 @@ import {
   computeContextUsage,
   createThrashState,
   decideThinkingMode,
+  keepThinkingPromptHead,
   describeAttachedWorkflow,
   executeOrchestratorTool,
   formatCurrentDateLine,
@@ -1516,7 +1518,8 @@ export function createApiServer({
     const thinking = thinkingOptions(await readThinkingControls(model.localPath));
     const settings = db.getSettings();
     const saved = controlsFor(settings, modelId);
-    const maxContextTokens = Math.min(MAX_CHOSEN_CONTEXT, maxContextFor(model.definition));
+    // Long-context models offer only the windows this Mac's memory holds (see models/longContext.ts).
+    const maxContextTokens = Math.min(MAX_CHOSEN_CONTEXT, maxContextFor(model.definition), longContextMaxTokens(modelId, hardware.totalMemoryGB) ?? Infinity);
     const tokens = saved.contextWindowTokens && Math.min(saved.contextWindowTokens, maxContextTokens);
     const chosen: ModelControls = {
       ...(isChosenContextWindow(tokens) ? { contextWindowTokens: tokens } : {}),
@@ -2245,6 +2248,7 @@ export function createApiServer({
         const controls = controlsFor(settings, modelId);
         const thinkingChoice = messageThinking === undefined
           ? await supportedThinkingChoice(model.localPath, controls.thinking) : undefined;
+        const thinkingControls = await readThinkingControls(model.localPath);
         const requestedThinking = messageThinking ?? (thinkingChoice ? thinkingChoice !== "off" : undefined);
         const enableThinking = requestedThinking ?? routed.enableThinking;
         // Host tools (workspace, preview, devices) need an authenticated desktop session.
@@ -3190,6 +3194,13 @@ export function createApiServer({
             contextLength,
             toolReserveTokens: roundTools ? toolReserve : 0,
           });
+          // A model that prints its thinking setting first keeps it steady in a long chat: the
+          // router's per-message choice and the late-round switches would make it read everything again.
+          const keepPromptHead = keepThinkingPromptHead({
+            promptHead: thinkingControls.promptHead,
+            usedTokens: roundUsage.usedTokens,
+            contextLength,
+          });
           const thinkingDecision = decideThinkingMode({
             round,
             maxRounds: roundBudget,
@@ -3197,8 +3208,11 @@ export function createApiServer({
             isRepairOrContinuation: isContinuationRound || isRepairRound,
             userOverride: requestedThinking,
             forceFinalRound: isFinalRound,
+            keepPromptHead,
           });
-          const roundEnableThinking = thinkingDecision.enableThinking ?? enableThinking;
+          const roundEnableThinking = thinkingDecision.reason === "keep_prompt_cache"
+            ? undefined
+            : thinkingDecision.enableThinking ?? enableThinking;
           const { controller: roundController, release: releaseRound } = task.beginModelRound();
           const roundSignal = roundController.signal;
           const runRound = (messages: ChatCompletionInputMessage[]) => runtime.streamChatCompletion({

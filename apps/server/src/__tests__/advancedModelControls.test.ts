@@ -63,6 +63,25 @@ describe("thinking controls", () => {
     expect(chatTemplateKwargs({ thinkingChoice: "high" }, effort)).toEqual({ chat_template_kwargs: { reasoning_effort: "high" } });
     expect(chatTemplateKwargs({ enableThinking: true }, thinkingControlsFromTemplate("{# enable_thinking #}"))).toEqual({});
   });
+  it("marks templates that print the thinking setting before the conversation", () => {
+    const qwen4Head = `{%- set reasoning_effort = reasoning_effort | default(none) -%}
+      {%- if reasoning_effort is not none and reasoning_effort not in ('xhigh', 'high', 'low', 'off') -%}{{- raise_exception('x') -}}{%- endif -%}
+      {%- set effort = reasoning_effort if reasoning_effort is not none else 'high' -%}
+      {{- '<|im_start|>system\n' + 'Reasoning effort is set to ' + effort + '.' -}}
+      {%- for message in messages -%}{{ message.content }}{%- endfor -%}`;
+    expect(thinkingControlsFromTemplate(qwen4Head).promptHead).toBe(true);
+    // Qwen 3 style: the switch only closes the think block after the conversation.
+    const qwen3Tail = `{%- for message in messages -%}{{ message.content }}{%- endfor -%}
+      {%- if enable_thinking is defined and enable_thinking is false -%}{{- '<think>\n\n</think>\n\n' -}}{%- endif -%}`;
+    expect(thinkingControlsFromTemplate(qwen3Tail).promptHead).toBeUndefined();
+    // A check that only raises on a bad value does not change the prompt.
+    const checkOnly = `{%- if enable_thinking is not boolean -%}{{- raise_exception('Bad enable_thinking') -}}{%- endif -%}
+      {%- for message in messages -%}{{ message.content }}{%- endfor -%}`;
+    expect(thinkingControlsFromTemplate(checkOnly).promptHead).toBeUndefined();
+    const harmony = `{%- macro sys() -%}{{- "Reasoning: " + reasoning_effort + "\n\n" }}{%- endmacro -%}<|start|>system{{ sys() }}<|channel|>
+      {%- for message in messages -%}{{ message.content }}{%- endfor -%}`;
+    expect(thinkingControlsFromTemplate(harmony).promptHead).toBe(true);
+  });
   it("offers the Harmony levels, and leaves unknown effort conventions automatic", () => {
     expect(thinkingOptions(thinkingControlsFromTemplate("<|start|>system Reasoning: {{ reasoning_effort }} <|channel|>"))
       .map(option => option.value)).toEqual(["low", "medium", "high"]);
