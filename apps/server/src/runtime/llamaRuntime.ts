@@ -13,6 +13,7 @@ import net from "node:net";
 import { describeLostEngine, isLostEngineConnection } from "./engineFailure.js";
 import { chatTemplateKwargs, readThinkingControls } from "./modelControls.js";
 import { ReplyFormatParser } from "./harmonyStream.js";
+import { llamaLongContextSettings } from "../models/longContext.js";
 import { effectiveContextLength, gpuBackendOf, type GpuBackend } from "../hardware/profiler.js";
 import { normalizeMessagesForChatTemplate } from "./agentOrchestrator.js";
 import path from "node:path";
@@ -209,6 +210,8 @@ export interface ServerArgsInput {
    */
   backendConfirmed: boolean;
   features: RuntimeFeatures;
+  /** 8-bit KV cache, for a long-context model's largest windows (see models/longContext.ts). */
+  kvCacheType?: "q8_0";
 }
 
 /** The llama-server argument list for one model. An argv array, never a shell string. */
@@ -238,6 +241,10 @@ export function buildServerArgs(input: ServerArgsInput): string[] {
   // Reuse cached chunks of a shifted prompt (long chats past the window).
   if (features.cacheReuse) args.push("--cache-reuse", "256");
   if (features.cacheRam) args.push("--cache-ram", String(PROMPT_CACHE_MIB_BY_TIER[input.tier]));
+  // A quantized V cache needs Flash Attention, so 8-bit KV goes only where that is on.
+  if (input.kvCacheType && features.flashAttnMode && metalOrCuda) {
+    args.push("--cache-type-k", input.kvCacheType, "--cache-type-v", input.kvCacheType);
+  }
   // Speculative decoding with no draft model: when the reply starts repeating text
   // already in the context word for word (a changed version of a page the model
   // wrote, a pasted file quoted back), the server guesses the next tokens from that
@@ -1466,7 +1473,12 @@ export class LlamaRuntime extends EventEmitter implements ILlamaRuntime {
     };
     assertNotStopped();
     const tier = this.hardware.tier;
-    const contextSize = effectiveContextLength(contextLength, tier, process.env, this.hardware.totalMemoryGB, modelId);
+    const longContext = llamaLongContextSettings(
+      modelId,
+      this.hardware.totalMemoryGB,
+      effectiveContextLength(contextLength, tier, process.env, this.hardware.totalMemoryGB, modelId),
+    );
+    const contextSize = longContext.contextTokens;
     if (this.isServing(modelId, mmprojPath, contextSize)) return;
     const binary = await this.ensureRuntime();
     const features = await this.getFeatures(binary);
@@ -1517,6 +1529,7 @@ export class LlamaRuntime extends EventEmitter implements ILlamaRuntime {
       backend: this.installedBackend ?? gpuBackendOf(this.hardware),
       backendConfirmed: this.installedBackend !== null || this.hardware.isAppleSilicon,
       features,
+      ...(longContext.kvCacheType ? { kvCacheType: longContext.kvCacheType } : {}),
     });
 
     // Passed by environment so it never shows in `ps` output or the log.
@@ -1698,7 +1711,11 @@ export class LlamaRuntime extends EventEmitter implements ILlamaRuntime {
     const needsLoad = !this.isServing(
       options.modelId,
       mmprojPath,
-      effectiveContextLength(options.contextLength, this.hardware.tier, process.env, this.hardware.totalMemoryGB, options.modelId),
+      llamaLongContextSettings(
+        options.modelId,
+        this.hardware.totalMemoryGB,
+        effectiveContextLength(options.contextLength, this.hardware.tier, process.env, this.hardware.totalMemoryGB, options.modelId),
+      ).contextTokens,
     );
     if (needsLoad) options.onModelLoading?.();
     const loadStartedAt = performance.now();

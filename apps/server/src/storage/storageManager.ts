@@ -20,6 +20,7 @@ import {
   isMlxUnloadable,
   MLX_UNLOADABLE_MODEL_IDS,
 } from "../models/catalog.js";
+import { longContextPackRepos } from "../models/longContext.js";
 import {
   measureOrphanedMlxSharedBlobs,
   mlxRepoEffectiveBytes,
@@ -688,6 +689,10 @@ export class StorageManager extends EventEmitter implements IStorageManager {
       }
       const keepMlxDirs = new Set<string>();
       for (const model of this.modelManager.getModels()) {
+        if (model.status === "installed" || model.isActive || model.isLoading) {
+          // mlx-serve's long-context weights belong to the installed model, whichever MLX build it has.
+          for (const repo of longContextPackRepos(model.definition.id)) keepMlxDirs.add(`models--${repo.replace(/\//g, "--")}`);
+        }
         if (isMlxUnloadable(model.definition.id)) continue;
         if (model.status === "installed" || model.isActive || model.isLoading) {
           const repo = getMlxRepoForModel(model.definition.id);
@@ -840,8 +845,9 @@ export class StorageManager extends EventEmitter implements IStorageManager {
       const definition = this.modelManager.getModel(candidate.id)?.definition;
       const mmprojFile = definition ? getMmprojLocalFileName(definition) : null;
       if (mmprojFile) evictable += await sizeOf(path.join(this.paths.modelsDir, mmprojFile));
-      const mlxRepo = getMlxRepoForModel(candidate.id);
-      if (mlxRepo) {
+      const mlxRepos = [getMlxRepoForModel(candidate.id), ...longContextPackRepos(candidate.id)];
+      for (const mlxRepo of new Set(mlxRepos)) {
+        if (!mlxRepo) continue;
         const mlxHubDir = path.join(this.paths.dataDir, "mlx-cache", "hub");
         evictable += await mlxRepoEffectiveBytes(mlxHubDir, `models--${mlxRepo.replace(/\//g, "--")}`);
       }

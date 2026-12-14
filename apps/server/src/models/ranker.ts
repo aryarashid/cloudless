@@ -8,6 +8,7 @@ import type {
   ModelRole,
 } from "@cloudless/shared";
 import { smartBudgetGB } from "../storage/storageBudget.js";
+import { longContextNote } from "./longContext.js";
 
 const GiB = 1024 ** 3;
 
@@ -286,6 +287,7 @@ export function rankModelForHardware(
       (model.specialty ? 2 : 0),
   );
 
+  const contextNote = hardware.isAppleSilicon ? longContextNote(model.id, ramGB) : null;
   return {
     score: overallScore,
     fit,
@@ -297,6 +299,7 @@ export function rankModelForHardware(
       balanced: clampScore(balancedScore),
       smart: clampScore(smartScore),
     },
+    ...(contextNote ? { contextNote } : {}),
   };
 }
 

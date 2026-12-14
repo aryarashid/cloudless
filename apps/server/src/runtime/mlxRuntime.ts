@@ -1,5 +1,6 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { EventEmitter } from "node:events";
+import { randomBytes } from "node:crypto";
 import { constants as fsConstants, createWriteStream, existsSync, type WriteStream } from "node:fs";
 import { access, mkdir, open, readdir, realpath, rename, rm, stat } from "node:fs/promises";
 import os from "node:os";
@@ -34,7 +35,16 @@ import {
   getMlxRepoForModel,
   getMlxRevisionForModel,
   getMlxSizeBytesForModel,
+  isMlxUnloadable,
 } from "../models/catalog.js";
+import { kvQuantFor, longContextProfileFor, longContextTierFor, type LongContextTier } from "../models/longContext.js";
+import {
+  buildMlxServeArgs,
+  detectMacOSVersion,
+  ensureMlxServe,
+  macOSRunsMlxServe,
+  MLX_SERVE_KEY_ENV,
+} from "./mlxServe.js";
 import {
   buildTitleMessages,
   cleanTitle,
@@ -58,6 +68,13 @@ const HEALTH_TIMEOUT_MS = 3 * 60 * 1000;
  * warm-up request gets a long deadline. Later loads read the local cache.
  */
 const DEFAULT_LOAD_TIMEOUT_MS = 30 * 60 * 1000;
+/** A long-context weights download (35-49 GB) runs in the background; this only bounds a stuck one. */
+const PACK_DOWNLOAD_TIMEOUT_MS = 12 * 60 * 60 * 1000;
+const PACK_RETRY_MS = 10 * 60 * 1000;
+/** mlx-serve's own stall limit (it counts prefill as silence). A cold 1M prefill takes 5 min on an M5 Max, about 20 on older chips. */
+const MLX_SERVE_STALL_SECONDS = 3600;
+/** How often a silent mlx-serve prefill is checked for progress. */
+const PREFILL_POLL_MS = 5000;
 const DETECT_TIMEOUT_MS = 20_000;
 const STOP_GRACE_MS = 3000;
 const LOG_ROTATE_BYTES = 5 * 1024 * 1024;
@@ -169,6 +186,61 @@ interface MlxServer {
   modelId: string;
   repo: string;
   exited: boolean;
+  /** mlx-serve for long-context models; absent means `mlx_lm.server`. */
+  flavor?: "mlx-lm" | "mlx-serve";
+  /** Bearer key mlx-serve requires on every request but /health. */
+  apiKey?: string | null;
+  /** The window mlx-serve was started with. mlx-serve sizes its memory for it, so a new window means a restart. */
+  contextSize?: number;
+  /** top_p and top_k; absent means mlx_lm.server's long-standing defaults. */
+  sampling?: { topP: number; topK: number };
+}
+
+const MLX_LM_SAMPLING = Object.freeze({ topP: 0.95, topK: 64 });
+
+/**
+ * mlx-serve reads the thinking switches as top-level fields. It also turns thinking back on for any
+ * `reasoning_effort`, "off" included (checked against v26.12.4), so "off" is sent as
+ * `enable_thinking: false` alone.
+ */
+export function thinkingFields(
+  server: Pick<MlxServer, "flavor" | "thinkingControls">,
+  options: { thinkingChoice?: string; enableThinking?: boolean },
+): Record<string, unknown> {
+  const fields = chatTemplateKwargs(options, server.thinkingControls);
+  if (server.flavor !== "mlx-serve" || !fields.chat_template_kwargs) return fields;
+  const { enable_thinking, reasoning_effort } = fields.chat_template_kwargs;
+  if (enable_thinking === false) return { enable_thinking: false };
+  return {
+    ...(enable_thinking !== undefined ? { enable_thinking } : {}),
+    ...(reasoning_effort !== undefined ? { reasoning_effort } : {}),
+  };
+}
+
+function authHeaders(server: { apiKey?: string | null }): Record<string, string> {
+  return server.apiKey ? { Authorization: `Bearer ${server.apiKey}` } : {};
+}
+
+/** Prompt tokens mlx-serve has read for the request in flight, or null when it cannot say. */
+export async function readPrefillProgress(
+  server: { port: number; apiKey?: string | null },
+  signal: AbortSignal,
+): Promise<number | null> {
+  try {
+    const response = await fetch(`http://127.0.0.1:${server.port}/metrics.json`, {
+      headers: { Accept: "application/json", ...authHeaders(server) },
+      signal: AbortSignal.any([signal, AbortSignal.timeout(3000)]),
+    });
+    if (!response.ok) {
+      await response.body?.cancel().catch(() => undefined);
+      return null;
+    }
+    const metrics = (await response.json()) as { gauges?: { prefill_tokens_live?: unknown } };
+    const live = metrics.gauges?.prefill_tokens_live;
+    return typeof live === "number" && Number.isFinite(live) && live > 0 ? live : null;
+  } catch {
+    return null;
+  }
 }
 
 interface SseChunk {
@@ -233,6 +305,8 @@ export class MlxRuntime extends EventEmitter {
   private readonly arch: string;
   private storageManager: IStorageManager | null = null;
   private readonly probes = new ProbeProcesses();
+  /** macOS product version, read once at detection. mlx-serve needs 26.2. */
+  private macOSVersion: [number, number] | null = null;
 
   constructor(
     private readonly paths: CloudlessPaths,
@@ -304,7 +378,8 @@ export class MlxRuntime extends EventEmitter {
       return this.getDetection();
     }
 
-    const [found, uvPath] = await Promise.all([this.findMlx(), this.findUv()]);
+    const [found, uvPath, macOSVersion] = await Promise.all([this.findMlx(), this.findUv(), detectMacOSVersion(this.platform)]);
+    this.macOSVersion = macOSVersion;
     this.detection = {
       supported,
       available: found !== null,
@@ -464,7 +539,140 @@ export class MlxRuntime extends EventEmitter {
     return this.activeModelId === modelId && this.server !== null && !this.server.exited;
   }
 
+  /** Serving this model with the window this turn asks for. mlx-serve is restarted for a new window. */
+  private isServingWindow(modelId: string, contextLength: number): boolean {
+    if (!this.isServing(modelId)) return false;
+    const server = this.server!;
+    if (server.flavor !== "mlx-serve") return true;
+    return server.contextSize === this.windowFor(modelId, contextLength);
+  }
+
+  private windowFor(modelId: string, contextLength: number): number {
+    return effectiveContextLength(contextLength, this.hardware.tier, process.env, this.hardware.totalMemoryGB, modelId);
+  }
+
+  /**
+   * The long-context tier mlx-serve runs this model at on this Mac, or null when the model stays on
+   * mlx_lm.server or llama.cpp. mlx-serve is a direct-download feature (the Mac App Store build has no
+   * sandboxed helper for it yet) and needs macOS 26.2.
+   */
+  longContextTier(modelId: string): LongContextTier | null {
+    if (!this.isSupported()) return null;
+    if (process.env.CLOUDLESS_MAC_APP_STORE === "1" || process.env.CLOUDLESS_DISABLE_MLX_SERVE === "1") return null;
+    if (!macOSRunsMlxServe(this.macOSVersion)) return null;
+    return longContextTierFor(modelId, this.hardware.totalMemoryGB);
+  }
+
+  /**
+   * Whether this runtime should take the model's next turn on this Mac.
+   *
+   * A long-context model's mlx-serve weights are 35-49 GB. Until they are all on disk the model keeps
+   * running on llama.cpp, and this starts the download in the background, so no chat waits on it.
+   */
+  canServe(modelId: string): boolean {
+    const tier = this.longContextTier(modelId);
+    if (tier) {
+      if (this.longContextPackReady(tier)) return true;
+      this.prefetchLongContextPack(modelId, tier);
+      return false;
+    }
+    return getMlxRepoForModel(modelId) !== null && !isMlxUnloadable(modelId);
+  }
+
+  private packSnapshotDir(tier: LongContextTier): string {
+    const { repo, revision } = tier.pack;
+    return path.join(this.paths.dataDir, "mlx-cache", "hub", `models--${repo.replace(/\//g, "--")}`, "snapshots", revision);
+  }
+
+  /** Every pinned file is in the snapshot. huggingface_hub links a file there only once it is complete. */
+  longContextPackReady(tier: LongContextTier): boolean {
+    const snapshot = this.packSnapshotDir(tier);
+    return tier.pack.files.every((file) => existsSync(path.join(snapshot, file)));
+  }
+
+  /** Long-context weight downloads in flight, and when a failed one may be tried again. */
+  private readonly packDownloads = new Map<string, Promise<void>>();
+  private readonly packRetryAfter = new Map<string, number>();
+  private readonly packAbort = new AbortController();
+
+  private prefetchLongContextPack(modelId: string, tier: LongContextTier): void {
+    const key = tier.pack.repo;
+    if (this.packDownloads.has(key) || (this.packRetryAfter.get(key) ?? 0) > Date.now()) return;
+    if (!this.isNetworkAllowed() || !this.detection.available || !this.detection.command) return;
+    const run = this.downloadLongContextPack(modelId, tier)
+      .then(
+        () => {
+          this.packRetryAfter.delete(key);
+          this.writeLog(`\n[${new Date().toISOString()}] long-context weights ready: ${key}\n`);
+        },
+        (error: unknown) => {
+          this.packRetryAfter.set(key, Date.now() + PACK_RETRY_MS);
+          this.writeLog(`\n[${new Date().toISOString()}] long-context weights failed: ${key}: ${error instanceof Error ? error.message : String(error)}\n`);
+        },
+      )
+      .finally(() => {
+        this.packDownloads.delete(key);
+        this.installDetail = "";
+        this.emitUpdate();
+      });
+    this.packDownloads.set(key, run);
+  }
+
+  private async downloadLongContextPack(modelId: string, tier: LongContextTier): Promise<void> {
+    const { pack } = tier;
+    const command = this.detection.command;
+    if (!command) throw new Error("Apple MLX isn't installed.");
+    const python =
+      this.detection.python ??
+      (this.detection.source === "path" ? await resolvePythonForExecutable(command.cmd, this.probes) : { cmd: command.cmd, args: [] });
+    if (!python) throw new Error("Could not find Python for the installed Apple MLX runtime to fetch pinned weights.");
+    const mlxCacheDir = path.join(this.paths.dataDir, "mlx-cache");
+    const repoDir = path.join(mlxCacheDir, "hub", `models--${pack.repo.replace(/\//g, "--")}`);
+    const reservationId = `mlx-serve:${pack.repo}`;
+    let reserved = false;
+    if (this.storageManager) {
+      const [cachedBytes, baselineRepoBytes] = await Promise.all([
+        cachedMlxRevisionBytes(repoDir, pack.revision, new Set(pack.blobEtags)),
+        directoryBytes(repoDir),
+      ]);
+      const remaining = Math.max(0, pack.bytes - cachedBytes);
+      if (remaining > 0) {
+        const space = await this.storageManager.ensureSpaceForDownload(remaining, {
+          protectedModelIds: new Set([modelId]),
+          reservationId,
+          // Optional, like every MLX copy: the GGUF already runs, so nothing installed is removed for it.
+          autoCleanupEnabled: false,
+        });
+        if (!space.ok) throw new Error(space.message ?? "Not enough storage budget for the long-context weights.");
+        this.storageManager.setReservationReconciler?.(reservationId, async () => {
+          const written = Math.max(0, (await directoryBytes(repoDir)) - baselineRepoBytes);
+          return Math.max(0, remaining - written);
+        });
+        reserved = true;
+      }
+    }
+    try {
+      await mkdir(mlxCacheDir, { recursive: true });
+      this.installDetail = "Downloading long-context weights";
+      this.emitUpdate();
+      const env: NodeJS.ProcessEnv = {
+        ...process.env,
+        ...storePythonEnv(command.cmd),
+        PYTHONUNBUFFERED: "1",
+        HF_HUB_DISABLE_TELEMETRY: "1",
+        HF_HOME: mlxCacheDir,
+      };
+      await this.resolvePinnedSnapshot(python, pack.repo, pack.revision, pack.files, env, this.packAbort.signal, false, PACK_DOWNLOAD_TIMEOUT_MS);
+    } finally {
+      if (reserved) this.storageManager?.releaseDownloadBytes?.(reservationId);
+    }
+  }
+
   async supportsThinkingChoice(modelId: string, choice: string): Promise<boolean | undefined> {
+    if (this.longContextTier(modelId)) {
+      const controls = longContextProfileFor(modelId)!.thinking;
+      return thinkingOptions({ ...controls, efforts: [...controls.efforts] }).some(option => option.value === choice);
+    }
     const repo = getMlxRepoForModel(modelId);
     const revision = getMlxRevisionForModel(modelId);
     if (!repo || !revision) return false;
@@ -519,19 +727,21 @@ export class MlxRuntime extends EventEmitter {
       if (epoch !== this.stopEpoch) throw new Error("Apple MLX was stopped.");
     };
     assertNotStopped();
-    if (this.isServing(modelId)) return;
-    const repo = getMlxRepoForModel(modelId);
+    if (this.isServingWindow(modelId, contextLength)) return;
+    const longTier = this.longContextTier(modelId);
+    const pack = longTier?.pack ?? null;
+    const repo = pack?.repo ?? getMlxRepoForModel(modelId);
     if (!repo) throw new Error("This model has no Apple MLX build.");
-    const revision = getMlxRevisionForModel(modelId);
+    const revision = pack?.revision ?? getMlxRevisionForModel(modelId);
     const mlxCacheDir = path.join(this.paths.dataDir, "mlx-cache");
     const mlxRepoCacheDir = path.join(mlxCacheDir, "hub", `models--${repo.replace(/\//g, "--")}`);
     const reservationId = `mlx:${modelId}`;
     let reservedMlx = false;
     if (this.storageManager) {
       // Reserve against the pinned MLX repo's actual total bytes, never the smaller GGUF file size.
-      const estimatedBytes = getMlxSizeBytesForModel(modelId) ?? getModelDefinition(modelId)?.sizeBytes ?? 0;
+      const estimatedBytes = pack?.bytes ?? getMlxSizeBytesForModel(modelId) ?? getModelDefinition(modelId)?.sizeBytes ?? 0;
       // Count only bytes belonging to the target pinned revision (including exact-ETag resumable partials).
-      const expectedBlobs = getMlxBlobEtagsForModel(modelId);
+      const expectedBlobs = pack?.blobEtags ?? getMlxBlobEtagsForModel(modelId);
       const [cachedBytes, baselineRepoBytes] = await Promise.all([
         cachedMlxRevisionBytes(mlxRepoCacheDir, revision, expectedBlobs ? new Set(expectedBlobs) : null),
         directoryBytes(mlxRepoCacheDir),
@@ -593,7 +803,7 @@ export class MlxRuntime extends EventEmitter {
           throw new Error("Could not find Python for the installed Apple MLX runtime to resolve pinned weights.");
         }
         try {
-          const requiredFiles = getMlxFilesForModel(modelId) ?? [];
+          const requiredFiles = pack?.files ?? getMlxFilesForModel(modelId) ?? [];
           const snapshotPath = await this.resolvePinnedSnapshot(
             python,
             repo,
@@ -622,39 +832,92 @@ export class MlxRuntime extends EventEmitter {
         this.setModelState(null, null);
         throw error;
       }
-      const maxTokens = effectiveContextLength(contextLength, this.hardware.tier, process.env, this.hardware.totalMemoryGB, modelId);
-      const args = [
-        ...command.args,
-        "--model",
-        modelTarget,
-        "--host",
-        "127.0.0.1",
-        "--port",
-        String(port),
-        "--allowed-origins",
-        NO_BROWSER_ORIGIN,
-        // The server default is 512, which would cut answers short.
-        "--max-tokens",
-        String(maxTokens),
-      ];
+      const maxTokens = this.windowFor(modelId, contextLength);
+      let spawnCmd = command.cmd;
+      let args: string[];
+      let spawnEnv = childEnv;
+      let apiKey: string | null = null;
+      let thinkingControls: MlxServer["thinkingControls"];
+      let sampling: { topP: number; topK: number } = { ...MLX_LM_SAMPLING };
+      if (longTier) {
+        const profile = longContextProfileFor(modelId)!;
+        try {
+          spawnCmd = await ensureMlxServe({
+            runtimeDir: this.paths.runtimeDir,
+            signal: effectiveSignal,
+            onProgress: (fraction) => {
+              this.installDetail = `Downloading the long-context engine (${Math.round(fraction * 100)}%)`;
+              this.emitUpdate();
+            },
+          });
+        } catch (error) {
+          this.setModelState(null, null);
+          throw error;
+        } finally {
+          this.installDetail = "";
+        }
+        assertNotStopped();
+        apiKey = randomBytes(24).toString("hex");
+        // mlx-serve needs no Python or Hugging Face settings: it reads the resolved snapshot folder.
+        spawnEnv = { ...process.env, [MLX_SERVE_KEY_ENV]: apiKey };
+        await mkdir(this.paths.logsDir, { recursive: true });
+        args = buildMlxServeArgs({
+          modelDir: modelTarget,
+          port,
+          contextSize: maxTokens,
+          kvQuant: kvQuantFor(longTier, maxTokens),
+          logFile: path.join(this.paths.logsDir, "mlx-serve.log"),
+          stallSeconds: MLX_SERVE_STALL_SECONDS,
+        });
+        thinkingControls = { ...profile.thinking, efforts: [...profile.thinking.efforts] };
+        sampling = { ...profile.sampling };
+      } else {
+        args = [
+          ...command.args,
+          "--model",
+          modelTarget,
+          "--host",
+          "127.0.0.1",
+          "--port",
+          String(port),
+          "--allowed-origins",
+          NO_BROWSER_ORIGIN,
+          // The server default is 512, which would cut answers short.
+          "--max-tokens",
+          String(maxTokens),
+        ];
+        thinkingControls = await mlxThinkingControls(modelTarget);
+      }
 
       this.stderrTail = "";
       await this.openLog();
-      this.writeLog(`\n[${new Date().toISOString()}] starting ${command.cmd} mlx_lm.server ${repo} (${revision ?? "unpinned"}) :${port}\n`);
+      this.writeLog(
+        `\n[${new Date().toISOString()}] starting ${longTier ? "mlx-serve" : `${command.cmd} mlx_lm.server`} ${repo} (${revision ?? "unpinned"}) :${port}${longTier ? ` ctx ${maxTokens}` : ""}\n`,
+      );
 
-      const thinkingControls = await mlxThinkingControls(modelTarget);
       assertNotStopped();
       let child: ChildProcess;
       try {
-        child = spawn(command.cmd, args, {
+        child = spawn(spawnCmd, args, {
           stdio: ["ignore", "pipe", "pipe"],
-          env: childEnv,
+          env: spawnEnv,
         });
       } catch (error) {
         this.setModelState(null, null);
         throw error;
       }
-      const server: MlxServer = { thinkingControls, child, port, modelId, repo, exited: false };
+      const server: MlxServer = {
+        thinkingControls,
+        child,
+        port,
+        modelId,
+        repo,
+        exited: false,
+        flavor: longTier ? "mlx-serve" : "mlx-lm",
+        apiKey,
+        contextSize: maxTokens,
+        sampling,
+      };
       this.server = server;
       this.installExitHook();
 
@@ -688,10 +951,11 @@ export class MlxRuntime extends EventEmitter {
       const loadAbort = new AbortController();
       const waitSignal = AbortSignal.any([loadAbort.signal, effectiveSignal]);
       try {
-        await Promise.race([this.waitForHealth(port, waitSignal), exited]);
+        // mlx-serve loads its weights before it answers /health, so it gets the full load time.
+        await Promise.race([this.waitForHealth(port, waitSignal, longTier ? this.loadTimeoutMs : HEALTH_TIMEOUT_MS), exited]);
         assertNotStopped();
         // Weights load (and download, the first time) on the first request.
-        await Promise.race([this.warmUp(port, waitSignal), exited]);
+        await Promise.race([this.warmUp(server, waitSignal), exited]);
         assertNotStopped();
       } catch (error) {
         if (this.server === server) await this.stopServer();
@@ -722,6 +986,7 @@ export class MlxRuntime extends EventEmitter {
     env: NodeJS.ProcessEnv,
     signal?: AbortSignal,
     offline = false,
+    timeoutMs = this.loadTimeoutMs,
   ): Promise<string> {
     let output: string;
     try {
@@ -730,7 +995,7 @@ export class MlxRuntime extends EventEmitter {
         [...python.args, "-c", PINNED_SNAPSHOT_BOOTSTRAP, repo, revision, JSON.stringify(requiredFiles), offline ? "1" : "0"],
         env,
         signal,
-        this.loadTimeoutMs,
+        timeoutMs,
       );
     } catch (error) {
       if (offline && error instanceof Error && error.message.includes(OFFLINE_MISS_MARKER)) throw new MlxOfflineError();
@@ -743,8 +1008,8 @@ export class MlxRuntime extends EventEmitter {
     return lines.at(-1) ?? "";
   }
 
-  private async waitForHealth(port: number, signal: AbortSignal): Promise<void> {
-    const deadline = Date.now() + HEALTH_TIMEOUT_MS;
+  private async waitForHealth(port: number, signal: AbortSignal, timeoutMs: number): Promise<void> {
+    const deadline = Date.now() + timeoutMs;
     while (Date.now() < deadline) {
       if (signal.aborted) throw new Error("Stopped waiting for Apple MLX.");
       try {
@@ -761,12 +1026,12 @@ export class MlxRuntime extends EventEmitter {
     throw new Error("Apple MLX took too long to start.");
   }
 
-  private async warmUp(port: number, signal: AbortSignal): Promise<void> {
+  private async warmUp(server: MlxServer, signal: AbortSignal): Promise<void> {
     let response: Response;
     try {
-      response = await fetch(`http://127.0.0.1:${port}/v1/chat/completions`, {
+      response = await fetch(`http://127.0.0.1:${server.port}/v1/chat/completions`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", ...authHeaders(server) },
         signal: AbortSignal.any([signal, AbortSignal.timeout(this.loadTimeoutMs)]),
         body: JSON.stringify({
           model: "default_model",
@@ -863,7 +1128,7 @@ export class MlxRuntime extends EventEmitter {
       aborted = true;
       return finish();
     }
-    const needsLoad = !this.isServing(options.modelId);
+    const needsLoad = !this.isServingWindow(options.modelId, options.contextLength);
     if (needsLoad) options.onModelLoading?.();
     const loadStartedAt = performance.now();
     try {
@@ -922,22 +1187,35 @@ export class MlxRuntime extends EventEmitter {
     };
 
     const watchdog = new InferenceWatchdog(options.signal);
+    // mlx-serve says nothing but keep-alives while it reads a long prompt (minutes at 1M), so its
+    // prefill counter stands in for llama.cpp's prompt_progress until the first token arrives.
+    let pollingPrefill = server.flavor === "mlx-serve";
+    let prefillTimer: NodeJS.Timeout | undefined;
+    const pollPrefill = async () => {
+      if (!pollingPrefill || firstTokenAt !== null) return;
+      const processed = await readPrefillProgress(server, watchdog.signal);
+      if (!pollingPrefill || firstTokenAt !== null) return;
+      if (processed !== null) watchdog.receivedPromptProgress(processed);
+      prefillTimer = setTimeout(() => void pollPrefill(), PREFILL_POLL_MS);
+    };
+    if (pollingPrefill) prefillTimer = setTimeout(() => void pollPrefill(), PREFILL_POLL_MS);
     try {
       const response = await watchdog.fetch(`http://127.0.0.1:${server.port}/v1/chat/completions`, {
         method: "POST",
-        headers: { "Content-Type": "application/json", Accept: "text/event-stream" },
+        headers: { "Content-Type": "application/json", Accept: "text/event-stream", ...authHeaders(server) },
         body: JSON.stringify({
           model: "default_model",
-          // mlx_lm.server is text-only; image parts become a short placeholder note.
+          // Both MLX servers run text-only here; image turns go to llama.cpp, and stray image parts
+          // become a short placeholder note.
           messages: normalizeMessagesForChatTemplate(flattenImageParts(options.messages)),
           stream: true,
           stream_options: { include_usage: true },
           temperature: options.temperature ?? 0.7,
-          top_p: 0.95,
-          top_k: 64,
-          max_tokens: options.maxTokens ?? effectiveContextLength(options.contextLength, this.hardware.tier, process.env, this.hardware.totalMemoryGB, options.modelId),
+          top_p: (server.sampling ?? MLX_LM_SAMPLING).topP,
+          top_k: (server.sampling ?? MLX_LM_SAMPLING).topK,
+          max_tokens: options.maxTokens ?? this.windowFor(options.modelId, options.contextLength),
           ...(options.tools?.length ? { tools: options.tools, tool_choice: options.toolChoice ?? "auto" } : {}),
-          ...chatTemplateKwargs(options, server.thinkingControls),
+          ...thinkingFields(server, options),
         }),
       });
       if (!response.ok || !response.body) {
@@ -1029,6 +1307,8 @@ export class MlxRuntime extends EventEmitter {
       }
       throw error;
     } finally {
+      pollingPrefill = false;
+      clearTimeout(prefillTimer);
       watchdog.clear();
     }
     return finish();
@@ -1040,14 +1320,14 @@ export class MlxRuntime extends EventEmitter {
     try {
       const response = await fetch(`http://127.0.0.1:${server.port}/v1/chat/completions`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", ...authHeaders(server) },
         signal: AbortSignal.timeout(15_000),
         body: JSON.stringify({
           model: "default_model",
           stream: false,
           max_tokens: 24,
           temperature: 0.2,
-          ...chatTemplateKwargs({ enableThinking: false }, server.thinkingControls),
+          ...thinkingFields(server, { enableThinking: false }),
           messages: buildTitleMessages(userMessage, assistantMessage),
         }),
       });
@@ -1085,6 +1365,7 @@ export class MlxRuntime extends EventEmitter {
    * which also runs on model switches, no further probes start after this.
    */
   stopProbes(): Promise<void> {
+    this.packAbort.abort();
     return this.probes.stopAll();
   }
 

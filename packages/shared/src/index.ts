@@ -111,6 +111,8 @@ export interface ModelMachineRank {
   speedEstimate: "fast" | "steady" | "slow";
   /** Role-specific suitability scores (0–100) used when picking Fast, Balanced and Smart. */
   roleScores: Record<ModelRole, number>;
+  /** For a long-context model: the windows this computer gets, their memory and speed, in plain words. */
+  contextNote?: string;
 }
 
 /** Status of the local model catalog and its optional background updates. */
