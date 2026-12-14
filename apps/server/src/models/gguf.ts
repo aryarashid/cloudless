@@ -221,13 +221,36 @@ export interface ThinkingControls {
   efforts: string[];
   /** The literal the template accepts to stop thinking. */
   offEffort?: string;
+  /**
+   * The template prints the thinking setting before the conversation (Qwen 4's "Reasoning effort is
+   * set to ..." system line, gpt-oss's "Reasoning:"). Changing the setting then changes the start of
+   * the prompt, and the engine has to read the whole conversation again.
+   */
+  promptHead?: boolean;
 }
 
 const EFFORT_ORDER = ["minimal", "low", "medium", "high", "xhigh", "max"];
 
 /** Recognize explicit template controls. Unknown effort conventions stay on Automatic. */
 export function thinkingControlsFromTemplate(template?: string | null): ThinkingControls {
+  const controls = thinkingControlsFromSource((template ?? "").replace(/{#[\s\S]*?#}/g, ""));
+  return thinkingSettingInPromptHead(template) ? { ...controls, promptHead: true } : controls;
+}
+
+/**
+ * Whether the template prints a thinking variable before its first loop over the messages. Only
+ * printed expressions count: a check that raises on a bad value leaves the prompt unchanged.
+ */
+export function thinkingSettingInPromptHead(template?: string | null): boolean {
   const source = (template ?? "").replace(/{#[\s\S]*?#}/g, "");
+  const loop = source.search(/{%-?\s*for\s+\w+\s+in\s+messages\b/);
+  if (loop <= 0) return false;
+  const prints = source.slice(0, loop).match(/{{[\s\S]*?}}/g) ?? [];
+  return prints.some(expression =>
+    /\b(?:enable_thinking|reasoning_effort|thinking_mode|effort)\b/.test(expression.replace(/"[^"]*"|'[^']*'/g, "")));
+}
+
+function thinkingControlsFromSource(source: string): ThinkingControls {
   const expressions = source.match(/{(?:%[\s\S]*?%|{[\s\S]*?})}/g)?.join("\n") ?? "";
   const variables = expressions.replace(/"[^"]*"|'[^']*'/g, "");
   const toggle = /\benable_thinking\b/.test(variables);

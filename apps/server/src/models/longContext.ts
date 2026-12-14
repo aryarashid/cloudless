@@ -57,10 +57,11 @@ export interface LongContextProfile {
    * Thinking choices, copied from the GGUF chat template with Cloudless's own parser
    * (`readThinkingControls`), because the MLX pack ships no template for MLX to read. mlx-serve
    * accepts every one, so a chosen level keeps the turn on mlx-serve rather than sending it to
-   * llama.cpp, but its own Qwen 4 template (v26.12.4) renders low and high the same as no level:
-   * only on and off change how it thinks there.
+   * llama.cpp. Its pinned Qwen 4 template (v26.12.4) is the GGUF's: both start the prompt with
+   * "Reasoning effort is set to <level>.", so each level reaches the model on either engine, and a
+   * change of level makes the engine read the whole conversation again (`promptHead`).
    */
-  thinking: { toggle: boolean; efforts: readonly string[]; offEffort?: string };
+  thinking: { toggle: boolean; efforts: readonly string[]; offEffort?: string; promptHead?: boolean };
 }
 
 const QWEN4_OQ4E: MlxServePack = Object.freeze({
@@ -168,7 +169,7 @@ export const LONG_CONTEXT_PROFILES: Readonly<Record<string, LongContextProfile>>
     smallMacMaxTokens: 65_536,
     smallMacNote: "Up to 64K tokens on this Mac. Reading 100K tokens or more needs 64 GB of memory.",
     sampling: { topP: 0.95, topK: 20 },
-    thinking: Object.freeze({ toggle: true, efforts: Object.freeze(["low", "high", "xhigh"]), offEffort: "off" }),
+    thinking: Object.freeze({ toggle: true, efforts: Object.freeze(["low", "high", "xhigh"]), offEffort: "off", promptHead: true }),
   }),
 });
 

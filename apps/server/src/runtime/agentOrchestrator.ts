@@ -2231,12 +2231,33 @@ export function computeContextUsage(options: {
 /** From this tool round on, thinking is turned off once the window is at least CONTEXT_HIGH_PERCENT full. */
 export const THINKING_LATE_ROUND = 4;
 
+/**
+ * From this many prompt tokens on, a template that prints the thinking setting at the start of the
+ * prompt keeps that setting steady. Below it, a full re-read takes a few seconds at most.
+ */
+export const STEADY_THINKING_MIN_TOKENS = 16_384;
+/** Keeping thinking on needs this much room left in the window for the thinking and the answer. */
+export const STEADY_THINKING_MIN_ROOM = 8_192;
+
+/**
+ * Whether automatic thinking changes should be skipped this round. On Qwen 4, which starts the
+ * prompt with "Reasoning effort is set to <level>.", turning thinking off for one round made the
+ * engine read a 500K-token conversation again, two minutes or more, to save a few seconds of
+ * thinking. Only a template that prints the setting first (`ThinkingControls.promptHead`) is
+ * affected, and only once the conversation is long and the window still has room.
+ */
+export function keepThinkingPromptHead(opts: { promptHead?: boolean; usedTokens: number; contextLength: number }): boolean {
+  if (!opts.promptHead) return false;
+  return opts.usedTokens >= STEADY_THINKING_MIN_TOKENS && opts.contextLength - opts.usedTokens >= STEADY_THINKING_MIN_ROOM;
+}
+
 export type ThinkingModeReason =
   | "user_override"
   | "final_round"
   | "repair_or_continuation"
   | "context_critical"
   | "late_round_high_context"
+  | "keep_prompt_cache"
   | "model_default";
 
 export interface ThinkingModeOptions {
@@ -2252,6 +2273,12 @@ export interface ThinkingModeOptions {
   userOverride?: boolean;
   /** The caller has made this the last round (step budget, wrap-up). */
   forceFinalRound?: boolean;
+  /**
+   * The model's template prints the thinking setting at the start of the prompt, and this
+   * conversation is long enough that changing it would cost a slow full re-read
+   * (`keepThinkingPromptHead`). Automatic changes are skipped and the model keeps its default.
+   */
+  keepPromptHead?: boolean;
 }
 
 export interface ThinkingModeDecision {
@@ -2270,6 +2297,7 @@ export interface ThinkingModeDecision {
  */
 export function decideThinkingMode(opts: ThinkingModeOptions): ThinkingModeDecision {
   if (typeof opts.userOverride === "boolean") return { enableThinking: opts.userOverride, reason: "user_override" };
+  if (opts.keepPromptHead) return { enableThinking: undefined, reason: "keep_prompt_cache" };
   const round = Number.isFinite(opts.round) ? Math.max(0, Math.floor(opts.round)) : 0;
   const maxRounds = Number.isFinite(opts.maxRounds) ? Math.floor(opts.maxRounds) : 0;
   const percent = Number.isFinite(opts.contextPercent) ? Math.max(0, opts.contextPercent) : 0;
