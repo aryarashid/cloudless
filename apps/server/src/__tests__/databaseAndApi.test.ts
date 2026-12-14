@@ -594,6 +594,34 @@ describe("chat contracts", () => {
     expect(engine.stream.mock.calls[0]?.[0].enableThinking).toBe(expected);
   });
 
+  it("keeps thinking steady in a long chat when the template prints it before the messages", async () => {
+    const engine = fakeEngine(dataDir);
+    const model = engine.modelManager.getModel(modelId)!;
+    model.definition = { ...definition, contextLength: 65_536 };
+    const head = `{%- set effort = reasoning_effort if enable_thinking is not false else 'off' -%}
+      {{- '<|im_start|>system\\nReasoning effort is set to ' + effort + '.' -}}
+      {%- for message in messages -%}{{ message.content }}{%- endfor -%}`;
+    await mkdir(join(dataDir, "models"), { recursive: true });
+    await writeFile(model.localPath!, ggufHeader({ "tokenizer.chat_template": { t: "str", v: head } }));
+    await startApi(engine);
+    expect((await request(`/api/models/${modelId}/controls`, "PATCH", { contextWindowTokens: 65_536 })).status).toBe(200);
+    const send = async (chatId: string, enableThinking?: boolean) => {
+      await readChat(await request(`/api/conversations/${chatId}/messages`, "POST", { content: "Hi", enableThinking }));
+      return engine.stream.mock.calls.at(-1)![0];
+    };
+    // Short chat: the router still turns thinking off for a greeting.
+    expect((await send(db.createConversation(modelId).id)).enableThinking).toBe(false);
+    // Long chat: flipping it would rewrite the prompt's first line and re-read everything.
+    const long = db.createConversation(modelId);
+    const filler = "The quarterly report lists revenue, costs and staffing by region in detail. ".repeat(1200);
+    db.addMessage(message(long.id, "history-1", filler, 1));
+    db.addMessage({ ...message(long.id, "history-2", "Noted.", 2), role: "assistant" });
+    const steady = await send(long.id);
+    expect(steady.enableThinking).toBeUndefined();
+    // The person's own choice still wins.
+    expect((await send(long.id, false)).enableThinking).toBe(false);
+  });
+
   it("saves controls for the model that answers and rejects unsupported choices before chat", async () => {
     const engine = fakeEngine(dataDir);
     const first = engine.modelManager.getModel(modelId)!;

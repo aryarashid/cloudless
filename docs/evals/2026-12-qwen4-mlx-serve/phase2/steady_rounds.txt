@@ -1,0 +1,6 @@
+== steady
+  round 1 (no fields)          prompt_tokens=27776 cached=0 seconds=10.0
+  round 2 {}                   prompt_tokens=27790 cached=27745 seconds=0.4
+== flipped
+  round 1 (no fields)          prompt_tokens=27777 cached=0 seconds=11.9
+  round 2 {"enable_thinking": false} prompt_tokens=27792 cached=0 seconds=11.1
