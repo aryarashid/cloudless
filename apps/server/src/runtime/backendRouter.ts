@@ -11,6 +11,7 @@ import type {
 import { gpuBackendOf, type GpuBackend } from "../hardware/profiler.js";
 import { getMlxRepoForModel, isMlxUnloadable } from "../models/catalog.js";
 import { messagesHaveImages } from "./agentTools.js";
+import { EngineStoppedError } from "./engineFailure.js";
 import { InferenceStallError, LlamaRuntime } from "./llamaRuntime.js";
 import { MlxOfflineError, MlxRuntime, type MlxDetection } from "./mlxRuntime.js";
 
@@ -310,8 +311,9 @@ export class AdaptiveInferenceRouter extends EventEmitter implements ILlamaRunti
       } catch (error) {
         // A reply already under way can't be replayed through another engine, and a watchdog stall
         // already restarted MLX so surface its recovery message instead of failing over.
+        // A lost connection before headers can also hide an accepted generation.
         if (options.signal?.aborted || epoch !== this.stopEpoch) return abortedResult("mlx");
-        if (streamed || error instanceof InferenceStallError) throw error;
+        if (streamed || error instanceof InferenceStallError || error instanceof EngineStoppedError) throw error;
         // A request on a loaded worker can fail transiently. Only a load failure
         // disqualifies the model for the session.
         if ((loadingSent && !readySent) || error instanceof MlxOfflineError) {

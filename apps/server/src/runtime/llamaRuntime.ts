@@ -736,17 +736,13 @@ export class InferenceWatchdog {
     this.promptProcessed = -1;
     this.transportTimer = this.arm(this.firstTokenMs);
     this.progressTimer = this.arm(this.firstTokenMs);
-    // The previous round can still be releasing its slot or closing a pooled socket.
-    // Retry once before any response is consumed, under the original first-token deadline.
+    // Retry only an explicit refusal. A socket reset before headers does not prove
+    // that the engine rejected this POST: it may already be generating a reply.
+    // Replaying it would queue duplicate work behind that unseen generation.
     for (let attempt = 0; ; attempt++) {
-      try {
-        const response = await fetch(url, { ...init, signal: this.signal });
-        if (attempt || (response.status !== 503 && response.status !== 429)) return response;
-        void response.body?.cancel().catch(() => undefined);
-      } catch (error) {
-        const code = error instanceof Error ? (error.cause as NodeJS.ErrnoException | undefined)?.code : undefined;
-        if (attempt || (code !== "ECONNRESET" && code !== "UND_ERR_SOCKET")) throw error;
-      }
+      const response = await fetch(url, { ...init, signal: this.signal });
+      if (attempt || (response.status !== 503 && response.status !== 429)) return response;
+      void response.body?.cancel().catch(() => undefined);
       await delay(75, undefined, { signal: this.signal });
     }
   }
