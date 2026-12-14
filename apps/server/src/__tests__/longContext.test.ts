@@ -21,11 +21,13 @@ import {
 import { rankModelForHardware } from "../models/ranker.js";
 import { buildServerArgs, parseRuntimeFeatures } from "../runtime/llamaRuntime.js";
 import { thinkingFields } from "../runtime/mlxRuntime.js";
+import { chatTemplateKwargs } from "../runtime/modelControls.js";
 import {
   buildMlxServeArgs,
   ensureMlxServe,
   macOSRunsMlxServe,
   MLX_SERVE_KEY_ENV,
+  mlxServeAllowed,
   parseMacOSVersion,
   PINNED_MLX_SERVE,
 } from "../runtime/mlxServe.js";
@@ -141,16 +143,22 @@ describe("long-context windows in the profiler", () => {
     expect(fastNote).not.toBe(llamaNote);
     expect(llamaNote).toMatch(/llama\.cpp/);
     const previous = process.env.CLOUDLESS_MAC_APP_STORE;
+    const previousPath = process.env.CLOUDLESS_MLX_SERVE_PATH;
     try {
       delete process.env.CLOUDLESS_MAC_APP_STORE;
+      delete process.env.CLOUDLESS_MLX_SERVE_PATH;
       expect(rankModelForHardware(qwen4, { ...mac, macOSVersion: "26.2" } as never).contextNote).toBe(fastNote);
       expect(rankModelForHardware(qwen4, { ...mac, macOSVersion: "26.1" } as never).contextNote).toBe(llamaNote);
       expect(rankModelForHardware(qwen4, mac as never).contextNote).toBe(llamaNote);
       process.env.CLOUDLESS_MAC_APP_STORE = "1";
       expect(rankModelForHardware(qwen4, { ...mac, macOSVersion: "26.2" } as never).contextNote).toBe(llamaNote);
+      process.env.CLOUDLESS_MLX_SERVE_PATH = "/Helpers/mlxserve-arm64.app/Contents/MacOS/mlx-serve";
+      expect(rankModelForHardware(qwen4, { ...mac, macOSVersion: "26.2" } as never).contextNote).toBe(fastNote);
     } finally {
       if (previous === undefined) delete process.env.CLOUDLESS_MAC_APP_STORE;
       else process.env.CLOUDLESS_MAC_APP_STORE = previous;
+      if (previousPath === undefined) delete process.env.CLOUDLESS_MLX_SERVE_PATH;
+      else process.env.CLOUDLESS_MLX_SERVE_PATH = previousPath;
     }
     expect(longContextNote(QWEN4, 48, true)).toBe(longContextNote(QWEN4, 48, false));
     const pc = { tier: "workstation", totalMemoryGB: 128, isAppleSilicon: false, cpuModel: "x", gpuAcceleration: "cuda" } as never;
@@ -197,6 +205,8 @@ describe("mlx-serve", () => {
     expect(thinkingFields(serve, { enableThinking: false })).toEqual({ enable_thinking: false });
     expect(thinkingFields(serve, { thinkingChoice: "low" })).toEqual({ enable_thinking: true, reasoning_effort: "low" });
     expect(thinkingFields(serve, {})).toEqual({});
+    // With no choice made (a long chat keeping its prompt head), llama.cpp also gets nothing to vary.
+    expect(chatTemplateKwargs({}, controls)).toEqual({});
     const lm = { flavor: "mlx-lm" as const, thinkingControls: controls };
     expect(thinkingFields(lm, { thinkingChoice: "off" })).toEqual({
       chat_template_kwargs: { enable_thinking: false, reasoning_effort: "off" },
@@ -225,6 +235,26 @@ describe("mlx-serve", () => {
       await expect(
         ensureMlxServe({ runtimeDir: dir, env: { CLOUDLESS_MLX_SERVE_PATH: path.join(dir, "missing") } }),
       ).rejects.toThrow(/CLOUDLESS_MLX_SERVE_PATH/);
+    });
+
+    it("never downloads the engine in the Mac App Store build", async () => {
+      dir = await mkdtemp(path.join(tmpdir(), "mlx-serve-test-"));
+      let fetched = false;
+      const fetchImpl = (async () => {
+        fetched = true;
+        return new Response(null, { status: 500 });
+      }) as unknown as typeof fetch;
+      await expect(ensureMlxServe({ runtimeDir: dir, fetchImpl, env: { CLOUDLESS_MAC_APP_STORE: "1" } })).rejects.toThrow(/bundled/);
+      expect(fetched).toBe(false);
+    });
+
+    it("runs in the Mac App Store build only from the helper the app carries", () => {
+      const tahoe = [26, 2] as const;
+      expect(mlxServeAllowed({}, tahoe)).toBe(true);
+      expect(mlxServeAllowed({ CLOUDLESS_MAC_APP_STORE: "1" }, tahoe)).toBe(false);
+      expect(mlxServeAllowed({ CLOUDLESS_MAC_APP_STORE: "1", CLOUDLESS_MLX_SERVE_PATH: "/Helpers/mlx-serve" }, tahoe)).toBe(true);
+      expect(mlxServeAllowed({ CLOUDLESS_MAC_APP_STORE: "1", CLOUDLESS_MLX_SERVE_PATH: "/Helpers/mlx-serve" }, [26, 1])).toBe(false);
+      expect(mlxServeAllowed({ CLOUDLESS_DISABLE_MLX_SERVE: "1" }, tahoe)).toBe(false);
     });
 
     it("pins a real sha256", () => {

@@ -33,13 +33,13 @@ export interface LongContextTier {
   /** mlx-serve quantizes the KV cache to 8 bits for windows above this many tokens. */
   kvQuantAboveTokens: number;
   /**
-   * llama.cpp (the fallback: Mac App Store build, macOS before 26.2, picture turns, weights still
+   * llama.cpp (the fallback: macOS before 26.2, a Store build without its helper, picture turns, weights still
    * downloading) runs the same windows, with an 8-bit KV cache above this many tokens.
    */
   llamaKvQuantAboveTokens: number;
   /** What this Mac gets on mlx-serve, in plain words, for the model list. Measured numbers only. */
   note: string;
-  /** The same for a Mac that runs it on llama.cpp (Mac App Store build, macOS before 26.2). */
+  /** The same for a Mac that runs it on llama.cpp (macOS before 26.2). */
   llamaNote: string;
 }
 
@@ -159,12 +159,12 @@ export const LONG_CONTEXT_PROFILES: Readonly<Record<string, LongContextProfile>>
     modelId: "qwen4-35b-a3b",
     tiers: Object.freeze([
       // 128 GB: 1M with the 6-bit pack and an unquantized KV cache peaked at 74 GB on an M5 Max.
-      { minMemoryGB: 120, automaticTokens: 1_048_576, maxTokens: 1_048_576, pack: QWEN4_OQ6E, kvQuantAboveTokens: 1_048_576, llamaKvQuantAboveTokens: 1_048_576, note: "Reads up to 1M tokens. On an M5 Max a cold 1M-token read took 5 to 8 minutes and a 128K read under a minute. Other chips may be slower.", llamaNote: "Reads up to 1M tokens. On this Mac it runs on llama.cpp, where a cold 1M-token read took about 21 minutes on an M5 Max and 128K about 1.5 minutes. The direct download on macOS 26.2 or later reads about 4 times faster." },
+      { minMemoryGB: 120, automaticTokens: 1_048_576, maxTokens: 1_048_576, pack: QWEN4_OQ6E, kvQuantAboveTokens: 1_048_576, llamaKvQuantAboveTokens: 1_048_576, note: "Reads up to 1M tokens. On an M5 Max a cold 1M-token read took 5 to 8 minutes and a 128K read under a minute. Other chips may be slower.", llamaNote: "Reads up to 1M tokens. On this Mac it runs on llama.cpp, where a cold 1M-token read took about 21 minutes on an M5 Max and 128K about 1.5 minutes. On macOS 26.2 or later Cloudless reads about 4 times faster." },
       // 96 GB (80 GiB GPU ceiling): 512K unquantized peaked at 64 GB, 1M with 8-bit KV at 68-70 GB.
       // llama.cpp keeps 8-bit KV above 512K: its 1M f16 cache needs about 63 GB, too close to the limit.
-      { minMemoryGB: 90, automaticTokens: 524_288, maxTokens: 1_048_576, pack: QWEN4_OQ6E, kvQuantAboveTokens: 786_432, llamaKvQuantAboveTokens: 524_288, note: "512K tokens by default, up to 1M. On an M5 Max a cold 512K-token read took 2 to 3 minutes and 1M up to 9 minutes. Other chips may be slower.", llamaNote: "512K tokens by default, up to 1M. On this Mac it runs on llama.cpp, where a cold 512K-token read took about 8 minutes on an M5 Max and 1M over 20 minutes. The direct download on macOS 26.2 or later reads about 4 times faster." },
+      { minMemoryGB: 90, automaticTokens: 524_288, maxTokens: 1_048_576, pack: QWEN4_OQ6E, kvQuantAboveTokens: 786_432, llamaKvQuantAboveTokens: 524_288, note: "512K tokens by default, up to 1M. On an M5 Max a cold 512K-token read took 2 to 3 minutes and 1M up to 9 minutes. Other chips may be slower.", llamaNote: "512K tokens by default, up to 1M. On this Mac it runs on llama.cpp, where a cold 512K-token read took about 8 minutes on an M5 Max and 1M over 20 minutes. On macOS 26.2 or later Cloudless reads about 4 times faster." },
       // 64 GB (48 GiB GPU ceiling): 256K unquantized peaked at 43 GB, 512K with 8-bit KV at 46 GB.
-      { minMemoryGB: 60, automaticTokens: 262_144, maxTokens: 524_288, pack: QWEN4_OQ4E, kvQuantAboveTokens: 262_144, llamaKvQuantAboveTokens: 262_144, note: "256K tokens by default, up to 512K. On an M5 Max a cold 256K-token read took 1 to 1.5 minutes and 512K 2 to 2.5 minutes. Other chips may be slower.", llamaNote: "256K tokens by default, up to 512K. On this Mac it runs on llama.cpp, where a cold 256K-token read took 3.5 to 4 minutes on an M5 Max and 512K 8 to 10 minutes. The direct download on macOS 26.2 or later reads about 3 times faster." },
+      { minMemoryGB: 60, automaticTokens: 262_144, maxTokens: 524_288, pack: QWEN4_OQ4E, kvQuantAboveTokens: 262_144, llamaKvQuantAboveTokens: 262_144, note: "256K tokens by default, up to 512K. On an M5 Max a cold 256K-token read took 1 to 1.5 minutes and 512K 2 to 2.5 minutes. Other chips may be slower.", llamaNote: "256K tokens by default, up to 512K. On this Mac it runs on llama.cpp, where a cold 256K-token read took 3.5 to 4 minutes on an M5 Max and 512K 8 to 10 minutes. On macOS 26.2 or later Cloudless reads about 3 times faster." },
     ]),
     smallMacMaxTokens: 65_536,
     smallMacNote: "Up to 64K tokens on this Mac. Reading 100K tokens or more needs 64 GB of memory.",

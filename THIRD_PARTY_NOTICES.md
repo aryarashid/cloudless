@@ -119,6 +119,7 @@ the others are downloaded on first use.
 | whisper.cpp (included in the desktop apps) | MIT | https://github.com/ggml-org/whisper.cpp |
 | MLX LM | MIT | https://github.com/ml-explore/mlx-lm |
 | CPython and the MLX runtime (Mac App Store, Apple silicon) | Python Software Foundation and individual package licences included with the interpreter and its packages | https://github.com/astral-sh/python-build-standalone and https://github.com/ml-explore/mlx-lm |
+| mlx-serve (long-context MLX engine, Apple silicon; included in the Mac App Store build) | MIT, with Apache 2.0 and other parts listed in its NOTICE, which ships beside it | https://github.com/ddalcu/mlx-serve |
 | faster-whisper | MIT | https://github.com/SYSTRAN/faster-whisper |
 
 ## App foundation

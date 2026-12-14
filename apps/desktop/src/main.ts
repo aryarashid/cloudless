@@ -392,7 +392,11 @@ async function loadBundledServer(): Promise<string> {
     env.CLOUDLESS_LLAMA_SERVER_PATH = engine("llama", "llama-server");
     env.CLOUDLESS_BUNDLED_WHISPER_CLI = engine("speech", "whisper-cli");
     env.CLOUDLESS_SD_CLI_PATH = engine("picture", "sd-cli");
-    if (process.arch === "arm64") env.CLOUDLESS_MLX_PYTHON = engine("mlx", "python3.12");
+    if (process.arch === "arm64") {
+      env.CLOUDLESS_MLX_PYTHON = engine("mlx", "python3.12");
+      // The Store app may not download code, so it carries the pinned long-context engine.
+      env.CLOUDLESS_MLX_SERVE_PATH = engine("mlxserve", "mlx-serve");
+    }
     // A direct install can run beside the Store app without taking its draft origin.
     env.CLOUDLESS_PORT = "24318";
   }

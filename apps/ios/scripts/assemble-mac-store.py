@@ -28,6 +28,7 @@ for arch in ("arm64", "x64"):
                ("picture", "sd-cli", resources / "runtime" / ("picture-" + arch))]
     if arch == "arm64":
         engines.append(("mlx", "python3.12", resources / "runtime/mlx-arm64"))
+        engines.append(("mlxserve", "mlx-serve", resources / "runtime/mlx-serve-arm64"))
     for name, executable, directory in engines:
         inner = helpers / f"{name}-{arch}.app" / "Contents"
         code, data = inner / "MacOS", inner / "Resources"
@@ -37,6 +38,15 @@ for arch in ("arm64", "x64"):
             shutil.copy2(directory / "bin" / executable, code / executable)
             for part in ("lib", "share", "include"):
                 subprocess.run(["ditto", str(directory / part), str(data / part)], check=True)
+        elif name == "mlxserve":
+            # The binary loads @executable_path/lib/*.dylib, and libmlx finds mlx.metallib beside
+            # itself. Keep lib whole in Resources and point MacOS/lib at it.
+            shutil.copy2(directory / executable, code / executable)
+            subprocess.run(["ditto", str(directory / "lib"), str(data / "lib")], check=True)
+            (code / "lib").symlink_to("../Resources/lib")
+            for notice in ("LICENSE", "NOTICE", "LICENSE-APACHE-2.0"):
+                if (directory / notice).is_file():
+                    shutil.copy2(directory / notice, data / notice)
         else:
             for item in directory.iterdir():
                 if item.name.startswith("."):
@@ -49,6 +59,10 @@ for arch in ("arm64", "x64"):
                 "CFBundlePackageType": "APPL", "LSUIElement": True,
                 "CFBundleShortVersionString": env["MARKETING_VERSION"],
                 "CFBundleVersion": env.get("CI_BUILD_NUMBER") or env["CURRENT_PROJECT_VERSION"]}
+        if name == "mlxserve":
+            # Match the binary's own minimum (macOS 26.2), which is above the app's.
+            load = subprocess.run(["otool", "-l", str(code / executable)], check=True, capture_output=True, text=True).stdout
+            info["LSMinimumSystemVersion"] = load.split("minos ", 1)[1].split()[0]
         with (inner / "Info.plist").open("wb") as stream:
             plistlib.dump(info, stream)
 
@@ -90,7 +104,7 @@ if env.get("CODE_SIGNING_ALLOWED") != "NO":
             with target.open("rb") as stream:
                 if stream.read(4) not in magic:
                     continue
-            inherits = target.name in ("sd-cli", "llama-server", "whisper-cli", "python3.12", "chrome_crashpad_handler")
+            inherits = target.name in ("sd-cli", "llama-server", "whisper-cli", "python3.12", "mlx-serve", "chrome_crashpad_handler")
             sign(target, inherits)
     for target in sorted(bundles, key=lambda item: len(item.parts), reverse=True):
         sign(target, target.suffix in (".app", ".xpc"))

@@ -47,11 +47,13 @@ export function macOSRunsMlxServe(version: readonly [number, number] | null): bo
 }
 
 /**
- * Whether this copy of Cloudless may run mlx-serve on this macOS. It is a direct-download feature (the
- * Mac App Store build has no sandboxed helper for it yet) and needs macOS 26.2.
+ * Whether this copy of Cloudless may run mlx-serve on this macOS. It needs macOS 26.2. The direct
+ * download fetches the pinned release; the Mac App Store build may not download code, so there it runs
+ * only from the sandboxed helper the app carries (CLOUDLESS_MLX_SERVE_PATH).
  */
 export function mlxServeAllowed(env: NodeJS.ProcessEnv, version: readonly [number, number] | null): boolean {
-  if (env.CLOUDLESS_MAC_APP_STORE === "1" || env.CLOUDLESS_DISABLE_MLX_SERVE === "1") return false;
+  if (env.CLOUDLESS_DISABLE_MLX_SERVE === "1") return false;
+  if (env.CLOUDLESS_MAC_APP_STORE === "1" && !env.CLOUDLESS_MLX_SERVE_PATH?.trim()) return false;
   return macOSRunsMlxServe(version);
 }
 
@@ -159,6 +161,7 @@ export async function ensureMlxServe(options: MlxServeInstallOptions): Promise<s
     if (await isExecutable(override)) return override;
     throw new Error("CLOUDLESS_MLX_SERVE_PATH does not point at a runnable mlx-serve.");
   }
+  if (env.CLOUDLESS_MAC_APP_STORE === "1") throw new Error("The bundled long-context engine is missing. Reinstall Cloudless from the Mac App Store.");
   const binary = mlxServeBinaryPath(options.runtimeDir);
   if (await isExecutable(binary)) return binary;
 

@@ -553,8 +553,8 @@ export class MlxRuntime extends EventEmitter {
 
   /**
    * The long-context tier mlx-serve runs this model at on this Mac, or null when the model stays on
-   * mlx_lm.server or llama.cpp. mlx-serve is a direct-download feature (the Mac App Store build has no
-   * sandboxed helper for it yet) and needs macOS 26.2.
+   * mlx_lm.server or llama.cpp. mlx-serve needs macOS 26.2, and in the Mac App Store build the helper
+   * the app carries.
    */
   longContextTier(modelId: string): LongContextTier | null {
     if (!this.isSupported()) return null;
