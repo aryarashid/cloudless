@@ -5,6 +5,7 @@ import { homedir } from "node:os";
 import type { SetupStatus } from "@cloudless/shared";
 import type { ISetupOrchestrator } from "./engineTypes.js";
 import { ensureCloudlessDirs, resolveCloudlessPaths } from "./paths.js";
+import { installProcessGuards } from "./processGuards.js";
 import { applyContextWindowSetting, detectHardware } from "./hardware/profiler.js";
 import { CatalogSyncService } from "./models/catalogSync.js";
 import { ModelManager } from "./models/manager.js";
@@ -290,6 +291,7 @@ async function main(): Promise<void> {
   }
 }
 
+installProcessGuards();
 void main().catch((error: unknown) => {
   console.error("Cloudless could not start:", error);
   process.exitCode = 1;

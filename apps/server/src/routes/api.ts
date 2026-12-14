@@ -2,6 +2,7 @@ import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypt
 import { constants, createReadStream, existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { mkdir, open, unlink, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
+import { guardHttpErrors } from "../processGuards.js";
 import type { IncomingMessage, Server, ServerResponse } from "node:http";
 import { basename, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { pipeline } from "node:stream/promises";
@@ -5353,6 +5354,7 @@ export function createApiServer({
   }
 
   const server = createServer({ requestTimeout: 30_000, headersTimeout: 10_000, connectionsCheckingInterval: 5_000 }, (req, res) => {
+    guardHttpErrors(req, res);
     const task = handle(req, res).catch((error) => {
       const status = error instanceof HttpError || error instanceof WorkspaceError ||
           error instanceof MemoryValidationError || error instanceof StoreValidationError || error instanceof CustomModelError ? error.status
