@@ -927,6 +927,33 @@ it("cancels a partial download left by a previous session before acknowledging t
 });
 
 describe("v3 HTTP contracts", () => {
+  it("refreshes only linked documents and never follows a replacement workspace", async () => {
+    requestToken = "workspace-token";
+    await startApi(undefined, { apiToken: requestToken });
+    const folder = join(dataDir, "terms");
+    const other = join(dataDir, "other");
+    await mkdir(folder);
+    await mkdir(other);
+    const name = "Contract.md";
+    await writeFile(join(folder, name), "Refund period is seven days.");
+    await writeFile(join(other, name), "Refund period is ninety days.");
+    const chat = db.createConversation(modelId);
+    const route = `/api/conversations/${chat.id}/workspace`;
+    await json(route, "POST", { path: folder });
+    const link = { action: "link", collection: "Terms", name, conversationId: chat.id, root: await realpath(folder) };
+    const search = { action: "search", collection: "Terms", query: "refund period" };
+    const { files } = await json("/api/library", "POST", link);
+    expect(files[0].linked).toBe(true);
+    expect((await json("/api/library", "POST", search)).hits[0].text).toContain("seven");
+    await writeFile(join(folder, name), "Refund period is fourteen days.");
+    expect((await json("/api/library", "POST", search)).hits[0].text).toContain("fourteen");
+    await json(route, "POST", { path: other });
+    expect((await request("/api/library", "POST", search)).status).toBe(409);
+    await json("/api/library", "POST", { action: "remove", id: files[0].id });
+    expect((await json("/api/library", "POST", search)).hits).toEqual([]);
+    expect((await request("/api/library", "POST", { ...link, root: await realpath(other), name: "../terms/Contract.md" })).ok).toBe(false);
+  });
+
   it("links a workspace, inspects its files and git changes, then unlinks it", async () => {
     requestToken = "workspace-token";
     await startApi(undefined, { apiToken: requestToken });

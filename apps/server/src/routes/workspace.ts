@@ -318,7 +318,11 @@ export async function listWorkspaceFiles(
   return { entries: entries.slice(0, limit), total: entries.length, depth, source, partial };
 }
 
-export async function readWorkspaceFile(dirPath: string, relativePath: string): Promise<{ path: string; content: string; size: number }> {
+export async function readWorkspaceFile(dirPath: string, relativePath: string) {
+  return readWorkspaceText(dirPath, relativePath);
+}
+
+export function readWorkspaceText(dirPath: string, relativePath: string) {
   try {
     const { content, size } = readText(filePath(rootDirectory(dirPath), relativePath));
     return { path: relativePath, content, size };

@@ -38,6 +38,7 @@ import {
   undoMemoryUpdate,
   undoRunChanges,
 } from "~/lib/chatStore";
+import { lastDocumentTurn } from "~/lib/documentEvidence";
 import { NEW_CHAT_DRAFT_KEY } from "~/lib/draftStore";
 import { answerPendingLink, ConfirmLinksContext, confirmWindowLinks } from "~/lib/externalLinks";
 import { activeDownload, downloadFraction, findModel, isAutoModel, modelLabel, percentLabel, waitingOnModelText } from "~/lib/models";
@@ -434,6 +435,7 @@ function useStickToBottom(resetKey: string | null, loaded: boolean, empty: boole
 export interface ChatViewProps {
   /** Null for a new chat that has not been sent yet. */
   conversationId: string | null;
+  workspacePath?: string | null;
   session: ChatSession;
   models: ModelState[];
   selectedModel: ModelState | undefined;
@@ -471,6 +473,7 @@ export interface ChatViewProps {
 
 export function ChatView({
   conversationId,
+  workspacePath,
   session,
   models,
   selectedModel,
@@ -850,6 +853,8 @@ export function ChatView({
         <Composer
           canSend={historyReady && Boolean(selectedModel)}
           conversationKey={conversationId ?? NEW_CHAT_DRAFT_KEY}
+          workspacePath={workspacePath ?? null}
+          documentTurn={lastDocumentTurn(messages, conversationId)}
           imageAvailable={imageAvailable}
           pictureDownload={pictureDownload}
           modelSelector={modelSelector}

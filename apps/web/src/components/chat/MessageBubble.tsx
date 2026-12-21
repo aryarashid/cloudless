@@ -1,3 +1,5 @@
+import { documentReport, matchingText } from "~/lib/documentEvidence";
+import { saveFile } from "~/lib/download";
 import { LIBRARY_MIME } from "@cloudless/shared";
 import type { ChatAttachment, ChatMessage } from "@cloudless/shared";
 import {
@@ -19,6 +21,7 @@ import {
   Dialog,
   DialogDescription,
   DialogHeader,
+  DialogPanel,
   DialogPopup,
   DialogTitle,
   DialogTrigger,
@@ -162,7 +165,34 @@ function ReasoningBlock({
 
 // ──────────────────────────────── User message ────────────────────────────────
 
-function FilePill({ file, citation }: { file: ChatAttachment; citation?: string }) {
+function EvidenceText({ file, answer }: { file: ChatAttachment; answer: string }) {
+  return matchingText(file.content, answer).map(({ text, match }, i) =>
+    match ? <mark key={i} className="rounded-sm bg-amber-300/40 text-inherit">{text}</mark> : text);
+}
+
+function CompareEvidence({ files, answer }: { files: ChatAttachment[]; answer: string }) {
+  return <Dialog>
+    <DialogTrigger className="text-xs font-medium text-primary hover:underline">Compare sources</DialogTrigger>
+    <DialogPopup className="max-w-4xl">
+      <DialogHeader>
+        <DialogTitle>Compare sources</DialogTitle>
+        <DialogDescription>Highlighted words also appear in the answer. Check each claim against the saved text.</DialogDescription>
+      </DialogHeader>
+      <DialogPanel className="space-y-4">
+        <p className="whitespace-pre-wrap break-words text-sm">{answer}</p>
+        <div className="grid gap-3 sm:grid-cols-2">
+          {files.map((file, i) => <section key={i} className="min-w-0 rounded-xl border p-4">
+            <h3 className="mb-2 break-all text-xs font-medium text-primary">{file.name}</h3>
+            <p className="whitespace-pre-wrap break-words text-sm leading-relaxed"><EvidenceText file={file} answer={answer} /></p>
+          </section>)}
+        </div>
+        <Button variant="outline" size="sm" onClick={() => saveFile("Cloudless-comparison.txt", documentReport(answer, files))}>Export report</Button>
+      </DialogPanel>
+    </DialogPopup>
+  </Dialog>;
+}
+
+function FilePill({ file, citation, answer }: { file: ChatAttachment; citation?: string; answer?: string }) {
   const text = useRef<HTMLPreElement>(null);
   const Icon = file.kind === "image" ? ImageIcon : FileTextIcon;
   const pill = "flex min-h-8 max-w-full items-center gap-1.5 rounded-lg border bg-card px-2 text-xs";
@@ -190,7 +220,7 @@ function FilePill({ file, citation }: { file: ChatAttachment; citation?: string 
           <DialogTitle className="line-clamp-2 [overflow-wrap:anywhere]" title={file.name}>{file.name}</DialogTitle>
           <div className="flex items-center gap-2">
             <DialogDescription>
-              {file.kind === "document" ? "Text extracted from this document" : "Text attached to this message"}
+              {answer ? "Saved excerpt. Highlights show words shared with the answer." : file.kind === "document" ? "Text extracted from this document" : "Text attached to this message"}
             </DialogDescription>
             <CopyAction label="Copy attachment text" text={file.content} />
           </div>
@@ -202,7 +232,7 @@ function FilePill({ file, citation }: { file: ChatAttachment; citation?: string 
           role="region"
           tabIndex={0}
         >
-          {file.content}
+          {answer ? <EvidenceText file={file} answer={answer} /> : file.content}
         </pre>
       </DialogPopup>
     </Dialog>
@@ -464,7 +494,7 @@ function AssistantMessage({
   const passages = previousFiles?.filter(file => file.mimeType === LIBRARY_MIME);
   const renderCitation = passages?.length ? (label: string) => {
     const file = passages.find(item => item.name.startsWith(label + " "));
-    return file ? <FilePill file={file} citation={label} /> : label;
+    return file ? <FilePill file={file} answer={message.content} citation={label} /> : label;
   } : undefined;
   const undoChanges = onUndoChanges ? () => onUndoChanges(message.id) : undefined;
 
@@ -506,7 +536,8 @@ function AssistantMessage({
       {hasText && passages && passages.length > 0 && (
         <div className="mt-3 flex flex-wrap items-center gap-1.5" aria-label="Document sources">
           <span className="text-xs text-muted-foreground">Check excerpts</span>
-          {passages.map(file => <FilePill key={file.name} file={file} />)}
+          {passages.map(file => <FilePill key={file.name} file={file} answer={message.content} />)}
+          {passages.length > 1 && <CompareEvidence files={passages} answer={message.content} />}
         </div>
       )}
       {hasText && sources.length > 0 && <SourcesRow sources={sources} />}

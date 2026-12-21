@@ -1,5 +1,5 @@
 import { LIBRARY_MIME, type ChatAttachment, type LibraryHit, type LibraryResult } from "@cloudless/shared";
-import { FolderPlusIcon, LibraryIcon, PlusIcon, Trash2Icon } from "lucide-react";
+import { LinkIcon, FolderPlusIcon, LibraryIcon, PlusIcon, Trash2Icon } from "lucide-react";
 import { useRef, useState } from "react";
 import { Button } from "~/components/ui/button";
 import { Dialog, DialogPopup, DialogHeader, DialogTitle, DialogDescription, DialogPanel } from "~/components/ui/dialog";
@@ -8,7 +8,7 @@ import { Input } from "~/components/ui/input";
 import { api } from "~/lib/api";
 import { MAX_DOCUMENT_BYTES, readAttachments } from "~/lib/attachments";
 
-const formats = ".txt,.md,.markdown,.csv,.tsv,.pdf,.docx,.xlsx";
+const formats = ".txt,.md,.markdown,.csv,.tsv,.pdf,.docx,.xlsx,.png,.jpg,.jpeg,.webp";
 
 export function passageFiles(hits: LibraryHit[]): ChatAttachment[] {
   return hits.map(({ name, page, passage, text }, index) => ({
@@ -24,11 +24,13 @@ function reason(error: unknown) {
   return error instanceof Error ? error.message : "Could not read this document.";
 }
 
-export function DocumentLibrary({ draft, disabled, onUse }: {
+export function DocumentLibrary({ draft, disabled, onUse, workspace }: {
+  workspace?: { conversationId: string; path: string } | null;
   draft: string;
   disabled: boolean;
   onUse: (question: string, files: ChatAttachment[]) => void;
 }) {
+  const [choices, setChoices] = useState<{ root: string; names: string[] }>();
   const [open, setOpen] = useState(false);
   const [collection, setCollection] = useState("Documents");
   const [files, setFiles] = useState<LibraryResult["files"]>([]);
@@ -67,9 +69,12 @@ export function DocumentLibrary({ draft, disabled, onUse }: {
         let content: string;
         if (file.size > MAX_DOCUMENT_BYTES) throw new Error("Choose a file under 10 MB.");
         if (/\.pdf$/i.test(name)) {
-          const pdf = await (await import("~/lib/scannedPdf")).readLibraryPdf(file);
+          const pdf = await (await import("~/lib/scannedPdf")).readLibraryPdf(file, (page, total) =>
+            setStatus(`Reading ${name} offline · page ${page} of ${total}`));
           content = pdf.content;
-          if (pdf.unreadable) warnings.push(`${name} · Skipped ${pdf.unreadable} pages without selectable text.`);
+          if (pdf.unreadable) warnings.push(`${name} · Skipped ${pdf.unreadable} pages without readable text.`);
+        } else if (/\.(png|jpe?g|webp)$/i.test(name)) {
+          content = await (await import("~/lib/scannedPdf")).readImageText(file);
         } else {
           const result = await readAttachments([file], [], { visionAvailable: false });
           if (result.problems.length || !result.attachments[0]) throw new Error(result.problems.join(" ") || "No readable text.");
@@ -94,6 +99,7 @@ export function DocumentLibrary({ draft, disabled, onUse }: {
 
   return <>
     <IconButton size="icon" variant="ghost-muted" label="Document library" tooltipSide="top" onClick={() => {
+      setChoices(undefined);
       setOpen(true);
       setQuery(draft);
       if (!busy) void run(async () => {
@@ -123,6 +129,16 @@ export function DocumentLibrary({ draft, disabled, onUse }: {
             <div className="flex flex-wrap gap-2">
               <Button size="sm" variant="outline" disabled={!current || busy} onClick={() => picker.current?.click()}><PlusIcon />Add files</Button>
               <Button size="sm" variant="outline" disabled={!current || busy} onClick={() => folder.current?.click()}><FolderPlusIcon />Add folder</Button>
+              {workspace && <Button size="sm" variant="outline" disabled={!current || busy} onClick={() => {
+                if (choices?.root === workspace.path) { setChoices(undefined); return; }
+                void run(async () => {
+                  const tree = await api.getWorkspace(workspace.conversationId);
+                  if (tree.info?.path !== workspace.path) throw new Error("The connected folder changed. Reopen the library.");
+                  const names = tree.entries.filter(e => e.kind === "file" && /\.(txt|md|markdown|csv|tsv)$/i.test(e.path)).map(e => e.path);
+                  if (!names.length) throw new Error("No text, Markdown, CSV or TSV files found in the connected folder.");
+                  setChoices({ root: workspace.path, names });
+                });
+              }}><LinkIcon />Link a file</Button>}
               {[picker, folder].map((ref, index) => <input key={index} ref={ref} type="file" multiple hidden accept={formats}
                 {...(index ? { webkitdirectory: "" } : {})} onChange={event => {
                   const chosen = Array.from(event.target.files ?? []);
@@ -130,12 +146,25 @@ export function DocumentLibrary({ draft, disabled, onUse }: {
                   if (chosen.length) void run(() => add(chosen));
                 }} />)}
             </div>
-            <p className="text-xs text-muted-foreground">Text, Markdown, CSV, TSV, Word, Excel and selectable PDFs. Saved copies don’t update when files change.</p>
+            {workspace && choices?.root === workspace.path && <div className="space-y-2">
+              <p className="text-xs text-muted-foreground">Choose a file from this chat’s folder. Its text will be saved in this collection and refreshed before each search.</p>
+              <div className="max-h-36 overflow-y-auto rounded-lg border p-1">
+                {choices.names.map(name => <button key={name} type="button" disabled={!current || members.some(f => f.name === name)}
+                  className="block w-full rounded px-2 py-1 text-left text-sm break-all hover:bg-muted disabled:opacity-50"
+                  onClick={() => void run(async () => {
+                    const result = await api.library({ action: "link", conversationId: workspace.conversationId, root: workspace.path, collection: current, name });
+                    setFiles(result.files);
+                    setChoices(undefined);
+                    setStatus(`Linked ${name}. Search to refresh its text.`);
+                  })}>{name}</button>)}
+              </div>
+            </div>}
+            <p className="text-xs text-muted-foreground">Text, Markdown, CSV, TSV, Word, Excel and PDF. English scans in PDFs (up to 25 scanned pages) and pictures are read offline. Check recognized text for mistakes. Imports are saved copies.</p>
             {members.length > 0 && <>
               <details className="text-sm">
                 <summary className="cursor-pointer">{members.length === 1 ? "1 document" : members.length + " documents"} in this collection</summary>
                 {members.map(file => <div className="flex items-center gap-2 border-b py-1" key={file.id}>
-                  <span className="min-w-0 flex-1 break-all">{file.name}</span>
+                  <span className="min-w-0 flex-1 break-all">{file.name}{file.linked && <span className="text-xs text-muted-foreground"> · Linked</span>}</span>
                   {remove === file.id ? <>
                     <Button size="sm" variant="outline" onClick={() => setRemove("")}>Cancel</Button>
                     <Button size="sm" onClick={() => void run(async () => {

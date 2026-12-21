@@ -1,5 +1,5 @@
 import { DocumentLibrary } from "./DocumentLibrary";
-import type { ChatAttachment, PendingSteer, QueuedFollowUp } from "@cloudless/shared";
+import type { ChatAttachment, ChatMessage, PendingSteer, QueuedFollowUp } from "@cloudless/shared";
 import {
   ArrowUpIcon,
   ClockIcon,
@@ -90,6 +90,8 @@ export interface ComposerProps {
   ref?: Ref<ComposerHandle>;
   /** Identifies the open conversation so unsent drafts stay isolated per chat. */
   conversationKey?: string;
+  workspacePath?: string | null;
+  documentTurn?: ChatMessage | undefined;
   /** Sends the message. Return false to keep the draft, for example when the send could not start. */
   onSend: (
     text: string,
@@ -392,6 +394,8 @@ type PendingQueueFocus = {
 export function Composer({
   ref,
   conversationKey = NEW_CHAT_DRAFT_KEY,
+  documentTurn,
+  workspacePath,
   onSend,
   onStop,
   streaming,
@@ -652,6 +656,9 @@ export function Composer({
     field.current?.focus();
   }, []);
 
+  const [detachedTurn, setDetachedTurn] = useState<string>();
+  const followUp = documentTurn && documentTurn.id !== detachedTurn && !streaming && !imageMode
+    ? documentTurn.attachments : undefined;
   const hasDraft = value.trim().length > 0 || attachments.length > 0;
   const filesInFlight = draftReadsInFlight(conversationKey);
   const readingCount = draftDocumentsInFlight(conversationKey);
@@ -760,7 +767,8 @@ export function Composer({
     if (!ready || draftReadsInFlight(submitKey) > 0) return;
     const text = value.trim();
     // The list that counts, which already holds anything a read finished adding a moment ago.
-    const files = loadDraftAttachments(submitKey);
+    const draftFiles = loadDraftAttachments(submitKey);
+    const files = !draftFiles.length && followUp?.length && text ? followUp : draftFiles;
     if (!text && files.length === 0) return;
     // A picture attached while another model was in use is not sent to one that cannot see it.
     if (!visionRef.current && files.some(isImageAttachment)) {
@@ -791,7 +799,7 @@ export function Composer({
       // Put everything back if nothing was sent, unless the person has started a new draft.
       if (accepted === false) {
         if (!loadDraftText(submitKey)) saveDraftText(submitKey, text);
-        commitFiles(submitKey, (current) => (current.length > 0 ? current : files));
+        commitFiles(submitKey, (current) => (current.length > 0 ? current : draftFiles));
         if (draftKeyRef.current === submitKey) {
           setValue((current) => current || text);
           setImageChoice(asImage);
@@ -922,6 +930,12 @@ export function Composer({
         if (event.target === event.currentTarget) field.current?.focus();
       }}
     >
+      {followUp?.length && !attachments.length && documentTurn ? (
+        <div className="flex items-center justify-between gap-2 px-3 pt-2 text-xs text-muted-foreground">
+          <span title={followUp.map(f => f.name).join("\n")}>Using {followUp.length} saved {followUp.length === 1 ? "excerpt" : "excerpts"} for this reply</span>
+          <button type="button" className="shrink-0 text-primary hover:underline" onClick={() => setDetachedTurn(documentTurn.id)}>Stop using excerpts</button>
+        </div>
+      ) : null}
       {imageMode && pictureDownload && <p role="status" className="px-3 pt-2 text-xs text-muted-foreground">{pictureDownload}</p>}
       {dictation.setupDetail && (dictation.starting || dictation.listening || dictation.transcribing) && (
         <p className="px-3 pt-2 text-xs text-muted-foreground" role="status">
@@ -1053,7 +1067,8 @@ export function Composer({
             <PaperclipIcon />
           </IconButton>
 
-          <DocumentLibrary key={conversationKey} draft={value} disabled={streaming || sending || attachments.length > 0 || filesInFlight > 0}
+          <DocumentLibrary key={conversationKey} draft={value}
+            workspace={workspacePath ? { conversationId: conversationKey, path: workspacePath } : null} disabled={streaming || sending || attachments.length > 0 || filesInFlight > 0}
             onUse={(query, files) => {
               updateValue(query);
               setImageChoice(false);

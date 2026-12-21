@@ -46,8 +46,8 @@ test("the totals distinguish omissions from incorrect sources and include retrie
     ? score("Oak: 24 hours [1]\nMaple: 48 hours")
     : scoreAnswer(fixture, [], ""));
   assert.deepEqual(summarize(scores), {
-    retrieved: "2/5", correctDurations: "2/4", correctlyCitedDurations: "0/4",
+    retrieved: "2/10", correctDurations: "2/7", correctlyCitedDurations: "0/7",
     missingCitationsOnCorrectDurations: 1, wrongCitationsOnCorrectDurations: 1,
-    missingPriceAbstention: "0/1", extraRows: 0,
+    missingPriceAbstention: "0/2", extraRows: 0,
   });
 });

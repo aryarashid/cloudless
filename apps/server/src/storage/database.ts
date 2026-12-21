@@ -734,6 +734,10 @@ export class CloudlessDatabase {
           id TEXT PRIMARY KEY, collection TEXT NOT NULL, name TEXT NOT NULL, passages INTEGER NOT NULL,
           chunks TEXT NOT NULL, vectors BLOB NOT NULL, UNIQUE(collection, name)
         ) STRICT;
+        CREATE TABLE IF NOT EXISTS library_links (
+          file_id TEXT PRIMARY KEY REFERENCES library_files(id) ON DELETE CASCADE,
+          chat_id TEXT NOT NULL, workspace_key TEXT NOT NULL, digest TEXT NOT NULL
+        ) STRICT;
         CREATE TABLE IF NOT EXISTS conversations (
           id TEXT PRIMARY KEY, title TEXT NOT NULL, modelId TEXT NOT NULL,
           createdAt INTEGER NOT NULL, updatedAt INTEGER NOT NULL, pinned INTEGER NOT NULL, workspace_path TEXT
@@ -2622,9 +2626,10 @@ export class CloudlessDatabase {
     }
   }
 
-  library(body: Record<string, unknown>) {
+  library(body: Record<string, unknown>, read?: Parameters<typeof library>[2]) {
     if (!this.sqlite) throw new StoreValidationError(503, "The document library requires SQLite.");
-    return library(this.sqlite, body);
+    const run = () => library(this.sqlite!, body, read);
+    return body.action === "link" || body.action === "search" ? this.transaction(run) : run();
   }
 
   getSettings(): StoredSettings {

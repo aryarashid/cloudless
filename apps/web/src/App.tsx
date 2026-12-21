@@ -1081,6 +1081,7 @@ export function App() {
             webAccess={settings ? webSearchOn : undefined}
             visionAvailable={visionAvailable}
             conversationId={activeId}
+            workspacePath={workspacePath}
             modelSelector={
               <ModelSelector
                 models={models}

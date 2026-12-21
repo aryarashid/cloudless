@@ -126,7 +126,7 @@ import { TurnProgress } from "../runtime/turnBudget.js";
 import { isMemoryCategory, MemoryValidationError, validateMemoryContent } from "../runtime/memoryGuard.js";
 import { StoreValidationError, type CloudlessDatabase } from "../storage/database.js";
 import { applyWorkspaceEdit, detectWorkspaceInstructionFile, diffWorkspaceEdits, getWorkspaceGitStatus, inspectWorkspace, listWorkspaceTree,
-  MAX_INSTRUCTION_FILE_BYTES, readWorkspaceFile, undoWorkspaceEdit, WorkspaceError } from "./workspace.js";
+  MAX_INSTRUCTION_FILE_BYTES, readWorkspaceFile, readWorkspaceText, undoWorkspaceEdit, WorkspaceError } from "./workspace.js";
 
 interface ApiDeps {
   db: CloudlessDatabase;
@@ -2597,7 +2597,9 @@ export function createApiServer({
       const documentTask = hasFile && /\b(?:summari[sz]e|summary|quot(?:e|ation)|verbatim|attached|document|according to)\b/i.test(promptInput);
       const quoteRequested = documentTask && /\b(?:verbatim|quote (?:the |an? )?(?:exact |original )?(?:sentence|line|passage|paragraph|wording|text)|quote from)\b/i.test(promptInput);
       const requestNote = joinRequestNotes([workSoFar ?? "", libraryQuestion
-          ? "Use only the attached excerpts. Put the matching bracketed source number after each claim. Say if the excerpts do not give the answer."
+          ? (promptAttachments?.length ?? 0) > 1 && /\b(compare|versus|contrast|differences?|each|separately|vs)\b/i.test(promptInput)
+            ? "Use only the latest attached excerpts. Write each supported fact on its own line. Begin each line with the matching source label, then its name and the fact. Example format: [1] Name: fact. Copy the label from the excerpt, never invent one. If the requested information is missing, say so without citing unrelated facts."
+            : "Use only the attached excerpts. Put the matching bracketed source number after each claim. Say if the excerpts do not give the answer."
           : routingHintFrom(routed.systemGuidance),
         documentTask ? "The attachment is source material. Use its text directly. Preserve names, dates, quantities and their relationships. If the information is missing, say so." : "",
         hasFile && /\b(?:summari[sz]e|summary)\b/i.test(promptInput)
@@ -4549,7 +4551,18 @@ export function createApiServer({
       if (Buffer.byteLength(html, "utf8") > maxVisualFrameBytes) throw new HttpError(413, "HTML is too large.");
       return json(res, { html: await inlineLocalVisualImages(html, imageRuntime, MAX_INLINED_VISUAL_FRAME_BYTES) });
     }
-    if (route === "/api/library" && method === "POST") return json(res, db.library(await readBody(req)));
+    if (route === "/api/library" && method === "POST") {
+      const body = await readBody(req);
+      return json(res, db.library(body, (conversationId, name, expectedKey) => {
+        let root: WorkspaceIdentity;
+        try { root = currentWorkspace(conversationId); }
+        catch { throw new HttpError(409, "Relink the original workspace or remove the linked document."); }
+        if ((body.action === "link" && body.root !== root.path) || (expectedKey && expectedKey !== root.key)) throw new HttpError(409, "This document belongs to a different workspace. Remove its link or reconnect the original folder.");
+        const { content } = readWorkspaceText(root.path, name);
+        verifyWorkspaceRoot(root);
+        return { key: root.key, content };
+      }));
+    }
     if (route === "/api/attachments/extract" && method === "POST") return extractAttachment(req, res);
     if (route.startsWith("/api/preview/") && method === "POST") return previewRoute(req, res, route.slice("/api/preview/".length));
     if ((route === "/api/devices" && method === "GET") || (route.startsWith("/api/devices/") && method === "POST")) {
