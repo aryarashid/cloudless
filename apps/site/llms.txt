@@ -7,6 +7,10 @@
 - GitHub repository: https://github.com/aryarashid/cloudless
 - Latest release and installers: https://github.com/aryarashid/cloudless/releases/latest
 - All releases: https://github.com/aryarashid/cloudless/releases
+- Private PDF chat: https://becloudless.app/guides/private-pdf-chat.html
+- Offline AI: https://becloudless.app/guides/offline-ai.html
+- Local coding assistant: https://becloudless.app/guides/local-coding.html
+- Switch from cloud AI: https://becloudless.app/guides/switch-to-local.html
 - Local projects: https://becloudless.app/guides/local-projects.html
 - Private documents: https://becloudless.app/guides/private-documents.html
 - Offline phone chat: https://becloudless.app/guides/offline-phone.html

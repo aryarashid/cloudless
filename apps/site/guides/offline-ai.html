@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Offline AI | Cloudless</title>
+  <meta name="description" content="Set up a local AI model once, disconnect and test a real prompt. See measured Cloudless startup and response times on a 16 GB Mac and two build machines.">
+  <link rel="canonical" href="https://becloudless.app/guides/offline-ai.html">
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+  <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png">
+  <link rel="manifest" href="/site.webmanifest">
+  <link rel="stylesheet" href="/guides/guides.css">
+  <meta property="og:type" content="article">
+  <meta property="og:url" content="https://becloudless.app/guides/offline-ai.html">
+  <meta property="og:title" content="Offline AI | Cloudless">
+  <meta property="og:description" content="Set up a local AI model once, disconnect and test a real prompt. See measured Cloudless startup and response times on a 16 GB Mac and two build machines.">
+  <meta property="og:image" content="https://becloudless.app/screenshots/share-card.jpg">
+  <meta name="twitter:card" content="summary_large_image">
+</head>
+<body>
+  <a class="skip" href="#main">Skip to guide</a>
+  <header><nav aria-label="Main"><a class="brand" href="/">Cloudless</a><a href="/#releases">Downloads</a></nav></header>
+  <main id="main" tabindex="-1">
+    <article>
+      <h1>Run AI offline on your computer</h1>
+      <p class="lead">Download the app and one model while you have a connection. Then try a prompt with Wi-Fi off, before you need it on a flight or a train.</p>
+      <div class="guide-layout">
+        <div class="steps">
+          <section><h2>Finish setup first</h2><p>Install Cloudless and let the recommended Fast model finish downloading. Wait for the message box. Turn web search off in Settings. Disconnect from the network and start a new chat without any connected tools.</p></section>
+          <section><h2>Test your own prompt</h2><p>Try “Suggest three titles for a short story about a lighthouse keeper who receives a letter from the future.” Then ask for a different ending. For a phone, follow the <a href="/guides/offline-phone.html">mobile setup guide</a>.</p></section>
+          <section><h2>What a 16 GB Mac measured</h2><p>In a 2.8.1 source build on an M1 Pro using Qwen 3.5 2B and Homebrew llama.cpp, the first text arrived in 12 seconds with the model unloaded. Two more requests with the model loaded took 43 and 35 milliseconds to start. These times exclude the download and the rest of the answer.</p></section>
+          <section><h2>What a fresh installation measured</h2><p>Two 16 GB GitHub Actions machines ran the <a href="https://github.com/aryarashid/cloudless/blob/v2.8.1/scripts/smoke-installed-app.mjs">installer test</a>. From clean launch through model download and a saved reply, Windows took 21.6 seconds and Linux took 16.0 seconds. Each ran once on an AMD EPYC processor. Home internet speed and hardware will change those times.</p></section>
+          <a class="action" href="/#releases">Download Cloudless</a>
+        </div>
+        <figure>
+          <a href="/screenshots/offline-ai.png"><img src="/screenshots/offline-ai.png" alt="Cloudless suggests three story titles for a lighthouse keeper who receives a letter from the future." width="2160" height="1440"></a>
+          <figcaption>The desktop app generated these titles locally with web search off. Shown in Cloudless 2.8.0 for Mac with sample data.</figcaption>
+        </figure>
+      </div>
+    </article>
+  </main>
+  <footer><nav aria-label="Related guides"><a href="/guides/private-pdf-chat.html">Private PDF chat</a><a href="/guides/local-coding.html">Local coding assistant</a><a href="/guides/switch-to-local.html">Switch from cloud AI</a><a href="/privacy.html">Privacy policy</a></nav></footer>
+</body>
+</html>
