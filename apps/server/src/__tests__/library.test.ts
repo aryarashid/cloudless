@@ -72,3 +72,21 @@ test("repeat searches follow additions and replacements from another window, inc
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("a cancellation question finds the verb in the original page without arbitrary prefix matching", () => {
+  const db = new CloudlessDatabase(":memory:");
+  const collection = "Events";
+  const query = "What is the cancellation deadline? Quote the sentence and cite its source.";
+  try {
+    db.library({ action: "add", collection, name: "Garden-workshop.pdf", content:
+      "[Page 1]\nGarden workshop \nWe meet at the garden gate at 9 a.m. on Saturday.\nPlease cancel at least 48 hours before the workshop to receive a full refund." });
+    const hits = db.library({ action: "search", collection, query }).hits;
+    expect(hits[0]?.text).toContain("Please cancel at least 48 hours");
+    expect(hits[0]?.page).toBe(1);
+    db.library({ action: "add", collection, name: "Team.txt",
+      content: "The Cancellara team lease runs through August." });
+    expect(db.library({ action: "search", collection, query }).hits[0]?.name).toBe("Garden-workshop.pdf");
+  } finally {
+    db.close();
+  }
+});

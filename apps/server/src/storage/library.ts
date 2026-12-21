@@ -107,6 +107,18 @@ function search(db: DatabaseSync, collection: string, query: string): LibraryHit
   const vector = embed(terms);
   const candidates: (LibraryHit & { score: number })[] = [];
   const needles = terms.map(t => " " + t + " ");
+  // A policy may use the verb where the question uses an action noun
+  // (cancellation/cancel, activation/activate). Only count
+  // whole words and give derived matches a modest ranking boost.
+  const variants = new Set<string>();
+  for (const term of terms) {
+    const base = /^([a-z]{5,})ations?$/.exec(term)?.[1];
+    if (!base) continue;
+    variants.add(base);
+    variants.add(base + "ate");
+    if (/([b-df-hj-np-tv-z])\1$/.test(base)) variants.add(base.slice(0, -1));
+  }
+  const roots = [...variants].map(t => " " + t + " ");
   for (const { name, chunks, vectors, tokens } of searchableFiles(db, collection)) {
     chunks.forEach((chunk, i) => {
       const text = tokens[i]!;
@@ -117,10 +129,11 @@ function search(db: DatabaseSync, collection: string, query: string): LibraryHit
         const present = new Set(text.split(" "));
         for (const term of terms) if (present.has(term)) exact++;
       }
+      const derived = !exact && roots.some(root => text.includes(root));
       let cosine = 0;
       for (let j = 0; j < width; j++) cosine += vector[j]! * vectors.readFloatLE(4 * (i * width + j));
-      if (!exact && cosine < 0.24 && !(comparison && !terms.length && !i)) return;
-      candidates.push({ ...chunk, name, score: cosine + exact / Math.max(terms.length, 1) });
+      if (!exact && !derived && cosine < 0.24 && !(comparison && !terms.length && !i)) return;
+      candidates.push({ ...chunk, name, score: cosine + (derived ? 0.22 : exact / Math.max(terms.length, 1)) });
     });
   }
   candidates.sort((a, b) => b.score - a.score);
