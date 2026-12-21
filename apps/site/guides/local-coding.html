@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Local coding assistant | Cloudless</title>
+  <meta name="description" content="Ask Cloudless to explain code, test a small change in a folder, or connect an editor that supports OpenAI Chat Completions to a model on your computer.">
+  <link rel="canonical" href="https://becloudless.app/guides/local-coding.html">
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+  <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png">
+  <link rel="manifest" href="/site.webmanifest">
+  <link rel="stylesheet" href="/guides/guides.css">
+  <meta property="og:type" content="article">
+  <meta property="og:url" content="https://becloudless.app/guides/local-coding.html">
+  <meta property="og:title" content="Local coding assistant | Cloudless">
+  <meta property="og:description" content="Ask Cloudless to explain code, test a small change in a folder, or connect an editor that supports OpenAI Chat Completions to a model on your computer.">
+  <meta property="og:image" content="https://becloudless.app/screenshots/share-card.jpg">
+  <meta name="twitter:card" content="summary_large_image">
+</head>
+<body>
+  <a class="skip" href="#main">Skip to guide</a>
+  <header><nav aria-label="Main"><a class="brand" href="/">Cloudless</a><a href="/#releases">Downloads</a></nav></header>
+  <main id="main" tabindex="-1">
+    <article>
+      <h1>Work with a local coding assistant</h1>
+      <p class="lead">Start with a function you can check in a minute. Then decide whether the assistant needs access to a project folder.</p>
+      <div class="guide-layout">
+        <div class="steps">
+          <section><h2>Start with a small test</h2><p>Try “Write a Python function that returns the square of a number, then show two assert statements to test it.” Review the code before running it. Ask what happens with a negative input and check the result yourself.</p></section>
+          <section><h2>Choose a folder deliberately</h2><p>Use <strong>Work in a folder</strong> to connect a small project. Ask for an explanation first. Review the proposed changes and run the tests you normally use. See the <a href="/guides/local-projects.html">project walkthrough</a>.</p></section>
+          <section><h2>Use an editor</h2><p>In <strong>Settings → This computer → Advanced</strong>, enable <strong>Local API</strong>. Copy the displayed base URL into a client that supports OpenAI Chat Completions. Choose an installed model from <code>GET /v1/models</code>. The client sends requests to <code>POST /v1/chat/completions</code>.</p><p>We tested Aider 0.86.2 in Ask mode with <code>openai/qwen3.5-2b</code>. It answered a question about a Python file using Cloudless 2.8.1. We blocked outbound web requests from Aider during the test, including its model pricing lookup.</p></section>
+          <section><h2>Know what stays local</h2><p>The API listens on this computer and does not require a key. Other local programs can call it while enabled. Check your editor’s own cloud settings and tool permissions. Turn the API off when you finish.</p></section>
+          <a class="action" href="/#releases">Download Cloudless</a>
+        </div>
+        <figure>
+          <a href="/screenshots/local-coding.png"><img src="/screenshots/local-coding.png" alt="Cloudless writes a Python function that squares a number and two assertions for positive and negative inputs." width="2160" height="1440"></a>
+          <figcaption>The model wrote tests for 5 and −3. A useful next case is zero. Shown in Cloudless 2.8.0 for Mac with sample data.</figcaption>
+        </figure>
+      </div>
+    </article>
+  </main>
+  <footer><nav aria-label="Related guides"><a href="/guides/private-pdf-chat.html">Private PDF chat</a><a href="/guides/offline-ai.html">Offline AI</a><a href="/guides/switch-to-local.html">Switch from cloud AI</a><a href="/privacy.html">Privacy policy</a></nav></footer>
+</body>
+</html>

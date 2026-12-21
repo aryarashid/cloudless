@@ -79,9 +79,11 @@ describe("public site metadata", () => {
 
     const sitemap = readSite("sitemap.xml");
     const sitemapLocs = [...sitemap.matchAll(/<loc>([^<]+)<\/loc>/g)].map((match) => match[1]);
-    expect(sitemapLocs).toEqual([SITE_URL, `${SITE_URL}privacy.html`, `${SITE_URL}terms.html`,
-      `${SITE_URL}guides/local-projects.html`, `${SITE_URL}guides/private-documents.html`,
-      `${SITE_URL}guides/offline-phone.html`]);
+    const guideUrls = readdirSync(path.join(siteDir, "guides"))
+      .filter((file) => file.endsWith(".html"))
+      .map((file) => `${SITE_URL}guides/${file}`);
+    const expectedUrls = [SITE_URL, `${SITE_URL}privacy.html`, `${SITE_URL}terms.html`, ...guideUrls];
+    expect(sitemapLocs.sort()).toEqual(expectedUrls.sort());
     expect(sitemap).toMatch(/<lastmod>\d{4}-\d{2}-\d{2}<\/lastmod>/);
   });
 
