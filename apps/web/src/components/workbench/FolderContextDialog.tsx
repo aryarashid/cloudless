@@ -51,7 +51,7 @@ export function FolderContextDialog({ conversationId, name, onSelect }: {
   }
 
   return <>
-    <Button className="mx-3 mb-2 shrink-0" size="sm" variant="outline" onClick={() => {
+    <Button className="min-w-0 flex-1" size="sm" variant="outline" onClick={() => {
       setSaved(undefined);
       setProblem("");
       setOpen(true);

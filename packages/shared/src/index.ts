@@ -1133,6 +1133,22 @@ export interface StorageCleanupResult {
   summary: StorageSummary;
 }
 
+export interface FolderTask {
+  id: string;
+  workflowId: string;
+  time: string | null;
+  nextRun: number | null;
+  lastRun: number | null;
+  report: string | null;
+  error: string | null;
+}
+
+export interface FolderTaskState {
+  task: FolderTask | null;
+  revision: string;
+  running: boolean;
+}
+
 export interface FolderContext {
   instructions: string;
   memory: string;

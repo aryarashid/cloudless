@@ -14,6 +14,7 @@ import type {
   ConversationWithMessages,
   EnginePreference,
   FolderContext,
+  FolderTaskState,
   FoundWorkflowsResponse,
   HardwareProfile,
   ImageModelState,
@@ -1018,6 +1019,10 @@ export const api = {
     request<StorageCleanupResult>("/api/storage/cleanup", { method: "POST", body: { aggressive } }),
 
   // Workspace: a local folder linked to one conversation
+  folderTask: (conversationId: string, body?: {
+    action: "save" | "remove" | "run"; revision: string; workflowId: string; time: string | null;
+  }, signal?: AbortSignal) => request<FolderTaskState>(`/api/conversations/${id(conversationId)}/workspace/task`,
+    { method: body ? "POST" : "GET", body, signal }),
   getFolderContext: (conversationId: string, signal?: AbortSignal) =>
     request<FolderContext>(`/api/conversations/${id(conversationId)}/workspace/context`, { signal }),
   saveFolderContext: (conversationId: string, body: Pick<FolderContext, "instructions" | "memory" | "revision">) =>
