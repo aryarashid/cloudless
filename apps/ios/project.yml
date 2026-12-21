@@ -90,6 +90,7 @@ targets:
           python3 "$SRCROOT/scripts/assemble-mac-store.py"
         outputFiles:
           - "$(DERIVED_FILE_DIR)/StoreInfo.plist"
+          - "$(TARGET_BUILD_DIR)/$(EXECUTABLE_PATH)"
         basedOnDependencyAnalysis: false
     entitlements:
       path: Mac/Cloudless.entitlements
