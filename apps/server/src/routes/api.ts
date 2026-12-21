@@ -4179,7 +4179,8 @@ export function createApiServer({
     }
     const settings = db.getSettings();
     const controls = controlsFor(settings, model.definition.id);
-    const thinkingChoice = await supportedThinkingChoice(model.localPath, controls.thinking);
+    // Responses has no reasoning channel. Avoid spending the entire response on hidden thinking.
+    const thinkingChoice = await supportedThinkingChoice(model.localPath, controls.thinking ?? (responses ? "off" : undefined));
     const temperature = body.temperature ?? controls.temperature ?? settings.temperature;
     if (typeof temperature !== "number" || !Number.isFinite(temperature) || temperature < 0 || temperature > 2) {
       throw new HttpError(400, "temperature must be between 0 and 2.");

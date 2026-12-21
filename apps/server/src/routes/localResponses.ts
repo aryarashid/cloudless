@@ -59,7 +59,7 @@ export function responseInput(body: Fields): Fields {
     if (typeof value !== "string" || !value.trim()) throw new LocalChatError("Expected non-empty text.");
     messages.push({ role, content: value });
   }
-  return { messages, max_completion_tokens: body.max_output_tokens,
+  return { messages, max_completion_tokens: body.max_output_tokens ?? 4096,
     response_format: requested?.type === "json_schema" ? { type: "json_schema", json_schema: requested } : requested };
 }
 

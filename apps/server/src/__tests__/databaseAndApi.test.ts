@@ -417,7 +417,8 @@ describe("local HTTP API", () => {
       output: [{ type: "message", role: "assistant", content: [{ type: "output_text", text: text.answer }] }] });
     expect(runtime.streamChatCompletion).toHaveBeenCalledWith(expect.objectContaining({ maxTokens: 48,
       messages: [{ role: "system", content: "Be brief" }, { role: "user", content: text.prompt }] }), expect.any(Function));
-    const streamed = await request(url, "POST", { ...body, input: text.prompt, stream: true });
+    const streamed = await request(url, "POST", { model: modelId, input: text.prompt, stream: true });
+    expect(runtime.streamChatCompletion).toHaveBeenLastCalledWith(expect.objectContaining({ maxTokens: 4096 }), expect.any(Function));
     const events = (await streamed.text()).trim().split("\n\n").map(frame => JSON.parse(frame.split("data: ")[1]!));
     expect(events[0].type).toBe("response.created");
     expect(events.at(-1).type).toBe("response.completed");

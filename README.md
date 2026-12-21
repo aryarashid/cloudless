@@ -84,7 +84,7 @@ Import up to 100 files at once and 4,000 passages per collection. Supported form
 
 **Local API in the desktop source build.** Other programs on the same computer can use the API while it is enabled. Disable it when you finish.
 
-- `POST /v1/responses` accepts text, optional instructions and a full message history. It supports streaming and `max_output_tokens`. Set `store` to false. Send tools and images through Chat Completions instead. The server does not keep response IDs for later retrieval.
+- `POST /v1/responses` accepts text, optional instructions and a full message history. It supports streaming and `max_output_tokens` (default 4,096). Thinking defaults to off when the model supports that choice. Set `store` to false. Send tools and images through Chat Completions instead. The server does not keep response IDs for later retrieval.
 - `POST /v1/embeddings` uses the bundled `potion-8m` search model. Send one string or up to 64 strings totaling at most 32,768 characters. Each vector has 256 values. Choose `float` or `base64` encoding. The chat model list contains installed chat models only.
 - Use `response_format` in Chat Completions or `text.format` in Responses to request `json_object` or `json_schema`. The schema supports a flat object with up to 32 required string, number, integer or boolean fields, with `additionalProperties` false. Use field names beginning with a letter and containing only ASCII letters, digits and underscores. Structured requests use llama.cpp even when MLX is selected. JSON is checked in full before it is sent, including when streaming. If validation fails, the client receives an error. Do not combine structured output with function calls.
 
