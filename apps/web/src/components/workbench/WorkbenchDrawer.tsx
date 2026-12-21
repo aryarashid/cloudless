@@ -68,6 +68,7 @@ import { BrowserTab } from "./BrowserTab";
 import { DeviceTab } from "./DeviceTab";
 import { ChangeCount, DiffView } from "./DiffView";
 import { EmptyPane } from "./EmptyPane";
+import { FolderTaskDialog } from "./FolderTaskDialog";
 import { FolderContextDialog } from "./FolderContextDialog";
 import { buildTree, folderName, useWorkspace, type TreeNode, type WorkspaceData } from "./useWorkspace";
 
@@ -1098,8 +1099,10 @@ export function FolderTab({
       </div>
 
       {conversationId && !workspace.error && (
-        <FolderContextDialog key={JSON.stringify([conversationId, workspacePath])} conversationId={conversationId}
-          name={folderName(workspacePath)} onSelect={onSelectConversation} />
+        <div className="mx-3 mb-2 flex shrink-0 gap-2" key={JSON.stringify([conversationId, workspacePath])}>
+          <FolderContextDialog conversationId={conversationId} name={folderName(workspacePath)} onSelect={onSelectConversation} />
+          <FolderTaskDialog conversationId={conversationId} name={folderName(workspacePath)} />
+        </div>
       )}
       {workspace.error ? (
         <EmptyPane icon={<FolderIcon aria-hidden="true" />} title="This folder couldn't be read">

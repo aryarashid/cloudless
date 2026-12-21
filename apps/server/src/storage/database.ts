@@ -7,7 +7,7 @@ import type { DatabaseSync } from "node:sqlite";
 import {
   CONNECTION_ID_PATTERN, FOUND_WORKFLOW_ID_PATTERN, FOUND_WORKFLOW_SOURCES, MAX_HIDDEN_CONNECTION_IDS, MAX_HIDDEN_WORKFLOW_IDS, MAX_WORKFLOW_FOLDERS,
   type AgentSurface, type AppSettings, type AttachedWorkflow, type AttachedWorkflowState, type ChatAttachment, type ChatMessage,
-  type Conversation, type FoundWorkflowSource, type GeneratedImage, type MemoryCategory, type MemoryEntry, type MemorySnapshot, type MemorySource,
+  type Conversation, type FolderTask, type FoundWorkflowSource, type GeneratedImage, type MemoryCategory, type MemoryEntry, type MemorySnapshot, type MemorySource,
   type QueuedFollowUp, type RunRecord, type SavedWorkflow, type SurfaceState, type ToolGroup,
 } from "@cloudless/shared";
 import { MAX_MEMORY_ENTRY_CHARS, MEMORY_LIMITS, MemoryValidationError } from "../runtime/memoryGuard.js";
@@ -171,6 +171,18 @@ export class StoreValidationError extends Error {
   constructor(readonly status: number, message: string) {
     super(message);
   }
+}
+
+/** Local wall time, including after a daylight-saving change. Skip missed days. */
+export function nextFolderRun(time: string, now: number) {
+  if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(time)) throw new StoreValidationError(400, "Choose a valid local time.");
+  const date = new Date(now);
+  const setTime = () => date.setHours(Number(time.slice(0, 2)), Number(time.slice(3)), 0, 0);
+  if (setTime() <= now) {
+    date.setDate(date.getDate() + 1);
+    setTime();
+  }
+  return date.getTime();
 }
 
 export const MAX_WORKFLOWS = 50;
@@ -764,6 +776,11 @@ export class CloudlessDatabase {
           createdAt INTEGER NOT NULL, updatedAt INTEGER NOT NULL
         ) STRICT;
         CREATE UNIQUE INDEX IF NOT EXISTS workflows_name ON workflows(lower(name));
+        CREATE TABLE IF NOT EXISTS folder_tasks (
+          folder_key TEXT PRIMARY KEY, id TEXT UNIQUE NOT NULL,
+          workflow_id TEXT NOT NULL REFERENCES workflows(id) ON DELETE CASCADE,
+          time TEXT, next_run INTEGER, last_run INTEGER, report TEXT, error TEXT
+        ) STRICT;
         CREATE TABLE IF NOT EXISTS cloudless_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT;
         CREATE TABLE IF NOT EXISTS runs (
           id TEXT PRIMARY KEY, conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
@@ -1158,6 +1175,48 @@ export class CloudlessDatabase {
       }
     }
     return this.state.conversations.find((item) => item.id === id)?.workspaceIdentity ?? null;
+  }
+
+  folderTask(key: string) {
+    const task = this.sqlite?.prepare(`SELECT id, workflow_id AS workflowId, time, next_run AS nextRun,
+      last_run AS lastRun, report, error FROM folder_tasks WHERE folder_key=?`)
+      .get(JSON.stringify(key)) as FolderTask | undefined;
+    const revision = createHash("sha256").update(JSON.stringify([key, task?.id])).digest("hex");
+    return { task: task ?? null, revision };
+  }
+
+  changeFolderTask(key: string, revision: string, spec: { workflowId: string; time: string | null } | null) {
+    const db = this.sqlite;
+    if (!db) throw new StoreValidationError(503, "Folder tasks require SQLite.");
+    this.transaction(() => {
+      const current = this.folderTask(key);
+      if (current.revision !== revision) throw new StoreValidationError(409, "The folder or task changed. Reopen the task.");
+      if (!spec) {
+        db.prepare("DELETE FROM folder_tasks WHERE folder_key=?").run(JSON.stringify(key));
+        return;
+      }
+      if (!this.getWorkflow(spec.workflowId)) throw new StoreValidationError(404, "Choose a saved workflow.");
+      const next = spec.time === null ? null : nextFolderRun(spec.time, Date.now());
+      const keep = current.task?.workflowId === spec.workflowId ? current.task : null;
+      db.prepare(`INSERT OR REPLACE INTO folder_tasks
+        (folder_key, id, workflow_id, time, next_run, last_run, report, error) VALUES (?,?,?,?,?,?,?,?)`)
+        .run(JSON.stringify(key), randomUUID(), spec.workflowId, spec.time, next,
+          keep?.lastRun ?? null, keep?.report ?? null, keep?.error ?? null);
+    });
+  }
+
+  dueFolderTasks(now: number) {
+    if (!this.sqlite) return [];
+    // Only a still-linked chat can supply the folder identity. Validate it on disk before inference.
+    return this.sqlite.prepare(`SELECT t.id, min(c.id) AS chatId FROM folder_tasks t
+      JOIN conversations c ON c.workspace_identity=t.folder_key
+      WHERE t.next_run <= ? GROUP BY t.id ORDER BY t.next_run`).all(now) as { id: string; chatId: string }[];
+  }
+
+  finishFolderTask(task: FolderTask, now: number, report: string | null, error: string | null) {
+    const next = task.time && task.nextRun != null && task.nextRun <= now ? nextFolderRun(task.time, now) : task.nextRun;
+    this.sqlite?.prepare(`UPDATE folder_tasks SET next_run=?, last_run=?, report=?, error=? WHERE id=?`)
+      .run(next, now, report, error, task.id);
   }
 
   // A workspace key includes a NUL followed by device/inode. Encode it just like workspace_identity.

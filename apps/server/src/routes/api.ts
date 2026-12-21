@@ -935,6 +935,7 @@ export function createApiServer({
   db, hardware, modelManager, runtime, setup, paths, webDistDir, imageRuntime, storageManager, catalogSync, apiToken, browserPreview, deviceBridge,
   speechRuntime, runtimeScheduler, foundWorkflows, connections: connectionStore, connectionManager, userModels,
 }: ApiDeps): Server & {
+  runFolderTasks: (now?: number) => Promise<void>;
   closeAll: () => Promise<void>;
   runStorageHygiene: (aggressive?: boolean) => Promise<StorageCleanupResult>;
 } {
@@ -946,6 +947,7 @@ export function createApiServer({
   const eventClients = new Set<ServerResponse>();
   const requests = new Set<Promise<void>>();
   const controllers = new Set<AbortController>();
+  let scheduledReport: AbortController | undefined;
   const taskRunner = new TaskRunner();
   const crashGuard = new ConversationCrashGuard();
   const activeDetachedTurns = new Set<Promise<void>>();
@@ -1444,6 +1446,7 @@ export function createApiServer({
 
   function trackGeneration(res: ServerResponse): AbortController {
     const controller = new AbortController();
+    scheduledReport?.abort();
     controllers.add(controller);
     res.once("close", () => { if (!res.writableFinished) controller.abort(); });
     return controller;
@@ -1938,6 +1941,7 @@ export function createApiServer({
         }
       }
       controllers.add(controller);
+      scheduledReport?.abort();
       learningQueue.noteTurnStarted();
       let sseStarted = false;
       /** True once validation and admission succeeded (even when `res` is omitted for detached follow-ups). */
@@ -4306,6 +4310,64 @@ export function createApiServer({
     await pipeline(markdown(), res);
   }
 
+  // One text-only generation at a time. Never route a scheduled prompt through the chat agent.
+  let runningTask: string | undefined;
+  async function runFolderTask(chatId: string, taskId: string, now: number, automatic = false) {
+    if (runningTask || closing) throw new HttpError(409, "Another folder task is running.");
+    const key = currentWorkspace(chatId).key;
+    const { task } = db.folderTask(key);
+    if (!task || task.id !== taskId) throw new HttpError(409, "This task changed.");
+    const workflow = db.getWorkflow(task.workflowId);
+    if (!workflow) throw new HttpError(409, "Choose a saved workflow.");
+    const context = db.folderContext(key);
+    runningTask = task.id;
+    const controller = new AbortController();
+    controllers.add(controller);
+    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(120_000)]);
+    if (automatic) scheduledReport = controller;
+    const current = () => !closing && !controller.signal.aborted && currentWorkspace(chatId).key === key &&
+      db.folderTask(key).task?.id === task.id && db.folderContext(key).revision === context.revision &&
+      db.getWorkflow(task.workflowId)?.instructions === workflow.instructions;
+    try {
+      const model = requireInstalled(selectedModel());
+      const thinkingChoice = await supportedThinkingChoice(model.localPath, "off");
+      const result = await useRuntime(async () => {
+        if (!current()) throw new HttpError(409, "This task changed.");
+        return runtime.streamChatCompletion({
+          modelId: model.definition.id, modelPath: model.localPath, contextLength: contextWindowFor(model.definition, hardware),
+          signal, maxTokens: 768, temperature: 0.2, stripInlineToolCalls: true,
+          ...(thinkingChoice ? { thinkingChoice, enableThinking: false } : {}),
+          messages: [
+            { role: "system", content: [
+              "Write a concise report in plain text. You have only the saved folder context and workflow. No files, tools, or web access. Say when information is missing.",
+              renderFolderContext(context),
+            ].filter(Boolean).join("\n") },
+            { role: "user", content: workflow.instructions },
+          ],
+        }, () => {});
+      }, signal);
+      if (signal.aborted || result.aborted || !result.content.trim() || result.toolCalls?.length || result.finishReason === "length") {
+        throw new Error("Incomplete report");
+      }
+      if (current()) db.finishFolderTask(task, now, result.content.trim(), null);
+    } catch {
+      if (current()) db.finishFolderTask(task, now, null, "No complete report. Check your installed model or shorten the workflow, then run again.");
+    } finally {
+      controllers.delete(controller);
+      scheduledReport = undefined;
+      runningTask = undefined;
+    }
+  }
+
+  async function runFolderTasks(now = Date.now()) {
+    if (!privileged || closing || runningTask || controllers.size || taskRunner.listActive().length) return;
+    for (const due of db.dueFolderTasks(now)) {
+      if (closing || runningTask || controllers.size || taskRunner.listActive().length) break;
+      try { await runFolderTask(due.chatId, due.id, now, true); }
+      catch { /* A detached or replaced folder must not prevent other folders from running. */ }
+    }
+  }
+
   async function workspaceRoute(
     req: IncomingMessage, res: ServerResponse, id: string, action: string | undefined, target: URL,
   ): Promise<void> {
@@ -4334,11 +4396,28 @@ export function createApiServer({
       catch (error) { throw new HttpError(409, errorMessage(error)); }
       return json(res, { workspace: await workspaceInfoFor(id, workspacePath) });
     }
-    if (action === "context" && (req.method === "GET" || req.method === "POST")) {
+    if ((action === "context" || action === "task") && (req.method === "GET" || req.method === "POST")) {
       const body = req.method === "POST" ? await readBody(req) : null;
       let root: WorkspaceIdentity;
       try { root = currentWorkspace(id); }
       catch (error) { throw new HttpError(409, errorMessage(error)); }
+      if (action === "task") {
+        if (body) {
+          const { action, revision, workflowId, time } = body;
+          const previous = db.folderTask(root.key);
+          if (revision !== previous.revision) throw new HttpError(409, "The folder or task changed. Reopen the task.");
+          if (action === "run" && previous.task) {
+            await runFolderTask(id, previous.task.id, Date.now());
+            if (currentWorkspace(id).key !== root.key) throw new HttpError(409, "Folder changed.");
+          } else if (action === "save" && typeof workflowId === "string" && (time === null || typeof time === "string")) {
+            db.changeFolderTask(root.key, revision, { workflowId, time });
+          } else if (action === "remove") {
+            db.changeFolderTask(root.key, revision, null);
+          } else throw new HttpError(400, "Choose a task and a valid schedule.");
+        }
+        const state = db.folderTask(root.key);
+        return json(res, { ...state, running: Boolean(state.task && state.task.id === runningTask) });
+      }
       if (body) {
         const { revision, instructions, memory } = body;
         if (typeof revision !== "string" || typeof instructions !== "string" || typeof memory !== "string") {
@@ -4947,7 +5026,7 @@ export function createApiServer({
         return json(res, db.createConversation(requested === "auto" ? requested : model?.definition.id ?? "", title || undefined), 201);
       }
     }
-    const workspace = /^\/api\/conversations\/([^/]+)\/workspace(?:\/(tree|file|apply|undo|git|context))?$/.exec(route);
+    const workspace = /^\/api\/conversations\/([^/]+)\/workspace(?:\/(tree|file|apply|undo|git|context|task))?$/.exec(route);
     if (workspace?.[1]) return workspaceRoute(req, res, workspace[1], workspace[2], target);
     const steerWithdrawRoute = /^\/api\/conversations\/([^/]+)\/steer\/([^/]+)$/.exec(route);
     if (steerWithdrawRoute?.[1] && steerWithdrawRoute[2] && method === "DELETE") {
@@ -5512,10 +5591,18 @@ export function createApiServer({
     void task.catch(() => res.destroy());
   });
 
+  const folderTimer = privileged ? setInterval(() => {
+    const job = runFolderTasks().catch(() => {}).finally(() => requests.delete(job));
+    requests.add(job);
+  }, 30_000).unref() : undefined;
+  server.once("close", () => clearInterval(folderTimer));
+
   return Object.assign(server, {
     runStorageHygiene,
+    runFolderTasks,
     async closeAll() {
       closing = true;
+      clearInterval(folderTimer);
       learningQueue.stop();
       taskRunner.stopAll("shutdown");
       for (const pending of [...pendingApprovals.values()]) pending.settle("deny");

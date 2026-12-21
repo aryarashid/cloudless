@@ -991,6 +991,83 @@ it("cancels a partial download left by a previous session before acknowledging t
 });
 
 describe("v3 HTTP contracts", () => {
+  it("runs a daily folder workflow once without tools and skips detached or replaced folders", async () => {
+    requestToken = "workspace-token";
+    const engine = await startApi(fakeEngine(dataDir), { apiToken: requestToken });
+    const folder = join(dataDir, "notes");
+    await mkdir(folder);
+    const chat = db.createConversation(modelId);
+    const workflow = db.createWorkflow({ name: "Brief", instructions: "Summarize the desk dimensions." });
+    const route = `/api/conversations/${chat.id}/workspace`;
+    await json(route, "POST", { path: folder });
+    const { revision } = await json(route + "/context");
+    await json(route + "/context", "POST", { revision, instructions: "Use metric.", memory: "Cedar desk." });
+    const task = route + "/task";
+    const before = await json(task);
+    expect(before.task).toBeNull();
+    const save = { action: "save", revision: before.revision, workflowId: workflow.id, time: "09:15" };
+    expect((await request(task, "POST", { ...save, time: "25:72" })).status).toBe(400);
+    const state = await json(task, "POST", save);
+    expect((await request(task, "POST", save)).status).toBe(409);
+    const due = state.task.nextRun;
+    expect(new Date(due).getHours()).toBe(9);
+    expect(new Date(due).getMinutes()).toBe(15);
+    await server!.runFolderTasks(due - 1);
+    expect(engine.stream).not.toHaveBeenCalled();
+    await Promise.all([server!.runFolderTasks(due), server!.runFolderTasks(due)]);
+    expect(engine.stream).toHaveBeenCalledTimes(1);
+    const input = engine.stream.mock.calls[0]![0];
+    expect(input.tools).toBeUndefined();
+    expect(input.messages[0]!.content).toContain("Cedar desk.");
+    expect(input.messages.at(-1)!.content).toContain(workflow.instructions);
+    const after = await json(task);
+    expect(after.task.report).toBe(engineCompletion.content);
+    expect(after.task.nextRun).toBeGreaterThan(due);
+    await server!.runFolderTasks(due);
+    expect(engine.stream).toHaveBeenCalledTimes(1);
+    await json(route, "POST", { path: null });
+    await server!.runFolderTasks(after.task.nextRun);
+    expect(engine.stream).toHaveBeenCalledTimes(1);
+    await json(route, "POST", { path: folder });
+    await json(task, "POST", { action: "run", revision: after.revision });
+    expect(engine.stream).toHaveBeenCalledTimes(2);
+    await rename(folder, folder + "-old");
+    await mkdir(folder);
+    await server!.runFolderTasks(after.task.nextRun);
+    expect(engine.stream).toHaveBeenCalledTimes(2);
+    await json(route, "POST", { path: folder });
+    expect((await json(task)).task).toBeNull();
+    db.deleteWorkflow(workflow.id);
+    expect(db.dueFolderTasks(after.task.nextRun)).toHaveLength(0);
+  });
+
+  it("lets a live chat interrupt a daily report and retries without publishing partial output", async () => {
+    requestToken = "workspace-token";
+    const engine = await startApi(fakeEngine(dataDir), { apiToken: requestToken });
+    const chat = db.createConversation(modelId);
+    const route = `/api/conversations/${chat.id}`;
+    await json(route + "/workspace", "POST", { path: dataDir });
+    const task = route + "/workspace/task";
+    const workflow = db.createWorkflow({ name: "Daily", instructions: "Summarize the current notes." });
+    const { revision } = await json(task);
+    const { task: { nextRun } } = await json(task, "POST", { action: "save", revision, workflowId: workflow.id, time: "08:00" });
+    engine.stream.mockImplementationOnce(async ({ signal }) => {
+      await new Promise(resolve => signal!.addEventListener("abort", resolve, { once: true }));
+      return { ...engineCompletion, aborted: true, content: "unfinished" };
+    });
+    const running = server!.runFolderTasks(nextRun);
+    await vi.waitFor(() => expect(engine.stream).toHaveBeenCalledTimes(1));
+    await readChat(await request(route + "/messages", "POST", { content: "Hello" }));
+    await running;
+    expect((await json(task)).task).toMatchObject({ nextRun, report: null, error: null });
+    await server!.runFolderTasks(nextRun);
+    const complete = await json(task);
+    expect(complete.task.report).toBe(engineCompletion.content);
+    await json(task, "POST", { action: "remove", revision: complete.revision });
+    expect((await json(task)).task).toBeNull();
+    expect(db.getWorkflow(workflow.id)).toBeDefined();
+  });
+
   it("keeps editable folder context across chats and restarts without following a changed link", async () => {
     requestToken = "workspace-token";
     const engine = await startApi(fakeEngine(dataDir), { apiToken: requestToken });
@@ -1169,6 +1246,8 @@ describe("v3 HTTP contracts", () => {
       ["/api/preview/snapshot", "POST", {}],
       [`/api/conversations/${chat.id}/approvals/appr_1`, "POST", { decision: "allow" }],
       [`/api/conversations/${chat.id}/workspace`, "POST", { path: dataDir }],
+      [`/api/conversations/${chat.id}/workspace/task`, "GET", undefined],
+      [`/api/conversations/${chat.id}/workspace/task`, "POST", {}],
       [`/api/conversations/${chat.id}/workspace/context`, "GET", undefined],
       [`/api/conversations/${chat.id}/workspace/context`, "POST", {}],
       [`/api/conversations/${chat.id}/workspace/tree`, "GET", undefined],
