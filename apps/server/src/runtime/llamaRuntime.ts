@@ -1792,6 +1792,7 @@ export class LlamaRuntime extends EventEmitter implements ILlamaRuntime {
           return_progress: true,
           ...(options.maxTokens !== undefined ? { max_tokens: options.maxTokens } : {}),
           ...(options.tools?.length ? { tools: options.tools, tool_choice: options.toolChoice ?? "auto" } : {}),
+          ...(options.tools?.length && options.parallelToolCalls !== undefined ? { parallel_tool_calls: options.parallelToolCalls } : {}),
           ...chatTemplateKwargs(options, server.thinkingControls),
         }),
       });

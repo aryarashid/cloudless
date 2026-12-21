@@ -12,6 +12,7 @@ import {
   useEffect,
   useImperativeHandle,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   type ReactNode,
@@ -56,6 +57,7 @@ interface Starter {
   label: string;
   detail: string;
   prompt: string;
+  examples?: ChatAttachment[];
   /** Sent to the image studio when this computer has one. */
   image?: { prompt: string };
 }
@@ -74,10 +76,13 @@ export const STARTERS: readonly Starter[] = [
       "Build a focus timer app in a single HTML file: a 25 minute countdown with start, pause and reset, a progress ring, and a short break mode. Keep it clean and keyboard friendly.",
   },
   {
-    label: "Draft a thank-you note",
-    detail: "Short and direct, in plain prose",
-    prompt:
-      "Help me write a warm, short thank-you note to a colleague who stayed late to help me finish a project.",
+    label: "Compare two proposals",
+    detail: "Try it with two sample documents",
+    prompt: "Compare only the attached proposals. Give the price and finish date for each. Copy the values exactly.",
+    examples: [
+      { name: "Garden proposal A.txt", content: "Garden proposal A. Price: $450. Finish date: May 12." },
+      { name: "Garden proposal B.txt", content: "Garden proposal B. Price: $380. Finish date: May 20." },
+    ].map(({ name, content }) => ({ name, content, size: content.length, mimeType: "text/plain" })),
   },
   {
     label: "Illustrate a coastal lighthouse",
@@ -108,7 +113,7 @@ export function EmptyState({
   downloadingModel,
   onOpenModels,
 }: {
-  onPick: (prompt: string, options?: SendOptions) => void;
+  onPick: (prompt: string, options?: SendOptions, examples?: ChatAttachment[]) => void;
   onDocument?: () => void;
   onPicture?: () => void;
   onChooseFolder?: () => void;
@@ -201,6 +206,7 @@ export function EmptyState({
                   disabled={disabled}
                   onClick={() => {
                     if (starter.image && imageReady) onPick(starter.image.prompt, { mode: "image" });
+                    else if (starter.examples) onPick(starter.prompt, undefined, starter.examples);
                     else onPick(starter.prompt);
                   }}
                   type="button"
@@ -533,13 +539,6 @@ export function ChatView({
   // A question about a link belongs to the chat it was asked in.
   useEffect(() => () => answerPendingLink(false), [conversationId]);
 
-  const nameFor = (message: ChatMessage): string | null => {
-    const model = findModel(models, message.modelId);
-    return model ? modelLabel(model) : null;
-  };
-
-  const lastMessage = messages.at(-1);
-
   const decideApproval = useCallback(
     (approvalId: string, decision: ApprovalDecision): Promise<void> =>
       conversationId ? resolveApproval(conversationId, approvalId, decision) : Promise.resolve(),
@@ -635,10 +634,52 @@ export function ChatView({
       });
     }
   }, [conversationId, messages, keyAliases]);
-  const keyOf = (message: ChatMessage): string => keyAliases.get(message.id) ?? message.id;
   const installedCount = models.filter((model) => model.status === "installed").length;
   const downloadingModel = installedCount === 0 ? activeDownload(models) : undefined;
-  const now = Date.now();
+  // Only the streaming row changes on most tokens. Keep the full settled
+  // history in the DOM for selection, find, and stable scroll positions.
+  const regenerate = streaming ? undefined : onRegenerate;
+  const turnNotes = session.turnNotes;
+  const historyRows = useMemo(() => {
+    const now = Date.now();
+    const nameFor = (message: ChatMessage): string | null => {
+      const model = findModel(models, message.modelId);
+      return model ? modelLabel(model) : null;
+    };
+
+    const lastMessage = messages.at(-1);
+    const keyOf = (message: ChatMessage): string => keyAliases.get(message.id) ?? message.id;
+    return messages.map((message, index) => (
+      <li
+        className={cn(message.role === "user" && now - message.createdAt < FRESH_MS && "animate-message")}
+        key={keyOf(message)}
+      >
+        <MessageBubble
+          isLast={message === lastMessage && !streaming}
+          message={message}
+          previousFiles={message.role === "assistant" && messages[index - 1]?.role === "user" ? messages[index - 1]?.attachments ?? undefined : undefined}
+          modelName={message.role === "assistant" ? nameFor(message) : null}
+          notes={message.role === "assistant" ? turnNotes[message.id] : undefined}
+          onAskToFix={message.role === "assistant" && canAskToFix ? askToFix : undefined}
+          onEdit={message.role === "user" && !streaming ? editMessage : undefined}
+          onRegenerate={
+            message === lastMessage && message.role === "assistant" && !streaming
+              ? regenerate
+              : undefined
+          }
+          onUndoMemory={message.role === "assistant" ? undoMemory : undefined}
+          onContinue={
+            message === lastMessage && message.role === "assistant" && !streaming && historyReady
+              ? carryOn
+              : undefined
+          }
+          onOpenChanges={message.role === "assistant" ? onOpenChanges : undefined}
+          onUndoChanges={message.role === "assistant" ? undoChanges : undefined}
+        />
+      </li>
+    ));
+  }, [messages, models, turnNotes, keyAliases, streaming, historyReady, canAskToFix,
+    askToFix, editMessage, regenerate, undoMemory, carryOn, onOpenChanges, undoChanges]);
   // Under Auto the model is not known until the app has picked one, so none is named before then.
   const streamModel = findModel(models, stream?.modelId) ?? (isAutoModel(stream?.modelId) ? undefined : selectedModel);
 
@@ -676,7 +717,7 @@ export function ChatView({
               onDocument={() => composer.current?.chooseDocument()}
               onPicture={() => composer.current?.composePicture()}
               onChooseFolder={onChooseFolder}
-              onPick={(prompt, options) => void onSend(prompt, [], options)}
+              onPick={(prompt, options, examples) => void onSend(prompt, examples ?? [], options)}
             />
           ) : (
             // The room at the bottom is taller than the "Jump to latest" button, so the button
@@ -700,34 +741,7 @@ export function ChatView({
 
               <ConfirmLinksContext value={asksFirst}>
               <ol className="flex flex-col gap-6">
-                {messages.map((message) => (
-                  <li
-                    className={cn(message.role === "user" && now - message.createdAt < FRESH_MS && "animate-message")}
-                    key={keyOf(message)}
-                  >
-                    <MessageBubble
-                      isLast={message === lastMessage && !streaming}
-                      message={message}
-                      modelName={message.role === "assistant" ? nameFor(message) : null}
-                      notes={message.role === "assistant" ? session.turnNotes[message.id] : undefined}
-                      onAskToFix={message.role === "assistant" && canAskToFix ? askToFix : undefined}
-                      onEdit={message.role === "user" && !streaming ? editMessage : undefined}
-                      onRegenerate={
-                        message === lastMessage && message.role === "assistant" && !streaming
-                          ? onRegenerate
-                          : undefined
-                      }
-                      onUndoMemory={message.role === "assistant" ? undoMemory : undefined}
-                      onContinue={
-                        message === lastMessage && message.role === "assistant" && !streaming && historyReady
-                          ? carryOn
-                          : undefined
-                      }
-                      onOpenChanges={message.role === "assistant" ? onOpenChanges : undefined}
-                      onUndoChanges={message.role === "assistant" ? undoChanges : undefined}
-                    />
-                  </li>
-                ))}
+                {historyRows}
                 {/* The latest turn ended with nothing saved, so it is told under the last question. */}
                 {session.orphanRun && !stream && (
                   <li className="animate-fade">

@@ -1,3 +1,4 @@
+import { copyFile } from "node:fs/promises";
 import { build } from "esbuild";
 import { dirname } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -12,3 +13,5 @@ await build({
   target: "node22",
   external: ["node:*"],
 });
+
+await copyFile(new URL("./resources/potion-8m.bin", import.meta.url), new URL("./dist/potion-8m.bin", import.meta.url));

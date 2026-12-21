@@ -93,6 +93,27 @@ function makeFakeDeps(runtimeReady: boolean) {
 }
 
 describe("SetupOrchestrator manual model activation recovery", () => {
+  it("downloads just the first model unless the user requests the other recommendations", async () => {
+    for (const optIn of [false, true]) {
+      const { modelManager, runtime, models } = makeFakeDeps(true);
+      models.push(makeModel("second", "not_installed"));
+      const downloads: string[] = [];
+      modelManager.startDownload = async (id) => {
+        downloads.push(id);
+        const model = modelManager.getModel(id)!;
+        Object.assign(model, makeModel(id, "installed"));
+        return model;
+      };
+      let complete = false;
+      const setup = new SetupOrchestrator(hardwareClone(), modelManager, runtime, () => { complete = true; });
+      if (optIn) setup.resumeBackgroundDownloads();
+      await setup.startAutoSetup();
+      expect(downloads).toEqual(optIn ? ["starter", "second"] : ["starter"]);
+      expect(complete).toBe(true);
+      expect(setup.getStatus().readyForChat).toBe(true);
+    }
+  });
+
   it("marks readyForChat when a model finishes installing via model_update after all recommended models were dismissed", async () => {
     const { modelManager, runtime, models } = makeFakeDeps(true);
     const setup = new SetupOrchestrator(hardwareClone(), modelManager, runtime, undefined, () => new Set(["starter"]));

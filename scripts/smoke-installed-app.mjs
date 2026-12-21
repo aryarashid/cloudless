@@ -50,7 +50,21 @@ async function prepareOfflineModel(page) {
   await request(page, "/api/settings", { webAccessEnabled: false, theme: "dark" }, "PATCH");
 }
 
-async function offlineReply(page, conversationId) {
+async function prepareRecommendedModel(page) {
+  await until(async () => {
+    const setup = await request(page, "/api/setup/status");
+    assert.ok(!setup.error, setup.error);
+    return setup.phase === "ready" && setup.readyForChat;
+  }, "Automatic setup did not finish");
+  const catalog = await request(page, "/api/models");
+  const active = catalog.filter(m => ["installed", "downloading", "verifying", "queued"].includes(m.status));
+  assert.equal(active.length, 1, "Setup should only install the starter model");
+  assert.equal(active[0].status, "installed");
+  await request(page, "/api/settings", { webAccessEnabled: false }, "PATCH");
+  return active[0].definition.id;
+}
+
+async function offlineReply(page, conversationId, modelId) {
   const route = "/api/conversations/" + encodeURIComponent(conversationId);
   assert.equal((await request(page, "/api/settings")).webAccessEnabled, false);
   const answer = await page.evaluate(async ({ route, modelId }) => {
@@ -79,9 +93,10 @@ async function offlineReply(page, conversationId) {
 
 export async function exerciseInstalledApp(executablePath, version, profile, { saved, previousRelease } = {}) {
   const dataDir = path.join(profile, "data");
+  const automatic = !previousRelease && !saved;
   await mkdir(profile, { recursive: true });
   const env = { ...process.env, CLOUDLESS_DATA_DIR: dataDir, CLOUDLESS_CONNECTIONS_HOME: path.join(profile, "connections"),
-    CLOUDLESS_DISABLE_AUTO_SETUP: "1", CLOUDLESS_DISABLE_AUTO_MLX: "1" };
+    CLOUDLESS_DISABLE_AUTO_SETUP: automatic ? "0" : "1", CLOUDLESS_DISABLE_AUTO_MLX: "1" };
   // The release downloader needs GitHub's workflow token. The installed desktop app does not.
   delete env.GH_TOKEN;
   delete env.GITHUB_TOKEN;
@@ -91,6 +106,7 @@ export async function exerciseInstalledApp(executablePath, version, profile, { s
     const key = Object.keys(env).find(name => name.toUpperCase() === "PATH") ?? "PATH";
     env[key] = path.join(process.env.SystemRoot, "System32") + path.delimiter + (env[key] ?? "");
   }
+  const launch = performance.now();
   const application = await _electron.launch({
     executablePath, args: ["--user-data-dir=" + path.join(profile, "renderer")], chromiumSandbox: true, timeout: 60_000,
     env,
@@ -101,6 +117,7 @@ export async function exerciseInstalledApp(executablePath, version, profile, { s
     await page.waitForURL(/^http:\/\/127\.0\.0\.1:\d+\//, { timeout: 60_000 });
     assert.equal(await page.title(), "Cloudless");
     assert.equal(path.resolve((await request(page, "/api/system")).paths.dataDir), path.resolve(dataDir));
+    let selected = modelId;
     let id;
     if (saved) {
       const settings = await request(page, "/api/settings");
@@ -112,11 +129,24 @@ export async function exerciseInstalledApp(executablePath, version, profile, { s
     } else {
       const chats = await request(page, "/api/conversations");
       assert.equal(chats.length, 0, "Expected a clean install profile");
-      await prepareOfflineModel(page);
-      id = (await request(page, "/api/conversations", { title: "Installer verification", modelId })).id;
+      if (automatic) selected = await prepareRecommendedModel(page);
+      else await prepareOfflineModel(page);
+      id = (await request(page, "/api/conversations", { title: "Installer verification", modelId: selected })).id;
       assert.ok(id);
     }
-    const message = await offlineReply(page, id);
+    const message = await offlineReply(page, id, selected);
+    if (automatic) {
+      const elapsed = Math.round(performance.now() - launch);
+      const system = await request(page, "/api/system");
+      console.log(JSON.stringify({ platform: process.platform, memoryGB: system.hardware.totalMemoryGB,
+        cpu: system.hardware.cpuModel, version, modelId: selected, cleanLaunchToSavedReplyMs: elapsed }));
+      // Exercise the shipped model resource. Source tests would also pass if the installer omitted it.
+      const collection = "Installer verification";
+      await request(page, "/api/library", { action: "add", collection, name: "Terms.txt",
+        content: "Employees receive twenty days of paid vacation." });
+      const { hits } = await request(page, "/api/library", { action: "search", collection, query: "holiday entitlement" });
+      assert.equal(hits[0]?.name, "Terms.txt", "Packaged semantic search failed");
+    }
     console.log(`Cloudless ${version}: ${saved ? "upgraded profile, preserved reply and settings" : "clean profile, model installed"}, generated and saved an offline reply (${message.tokensPerSecond} tokens/s).`);
     return { id, message };
   } finally {

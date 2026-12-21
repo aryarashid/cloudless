@@ -126,3 +126,11 @@ the others are downloaded on first use.
 
 Built on a distilled copy of [pingdotgg/t3code](https://github.com/pingdotgg/t3code).
 Its licence is kept in `LICENSE.t3code`.
+
+## Offline document search
+
+Cloudless includes an 8-bit conversion of MinishLab's MIT-licensed
+[potion-base-8M](https://huggingface.co/minishlab/potion-base-8M/tree/bf8b056651a2c21b8d2565580b8569da283cab23)
+embeddings and vocabulary. See licenses/model2vec-MIT.txt. To reproduce the
+conversion, download model.safetensors and tokenizer.json at that revision
+and run `node scripts/pack-search-model.mjs <download-directory>`.

@@ -1,6 +1,17 @@
 package ai.cloudless.android.ui
 
+import ai.cloudless.android.LocalDocument
+import ai.cloudless.android.isLocalDocument
+import ai.cloudless.android.documentLabel
+import ai.cloudless.android.documentExcerpt
+import ai.cloudless.android.documentQuestion
+import ai.cloudless.android.readDocument
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.material.icons.outlined.AttachFile
+import androidx.compose.material.icons.outlined.Mic
+import androidx.compose.material.icons.outlined.VolumeUp
 import android.graphics.BitmapFactory
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.aspectRatio
@@ -190,6 +201,8 @@ fun ChatScreen(
                         pictureWork = state.pictureWork,
                         pictureFor = { vm.pictureFile(it) },
                         onSavePicture = { vm.savePictureToPhotos(it) },
+                        readingId = state.readingId,
+                        onRead = { if (it.id == state.readingId) vm.stopSpeech() else vm.readReply(it) },
                         onRegenerate = { vm.regenerateLastReply() }
                     )
                 } else {
@@ -445,6 +458,8 @@ private fun ConversationTimeline(
     pictureWork: PictureWork?,
     pictureFor: (ChatMessage) -> File?,
     onSavePicture: suspend (ChatMessage) -> Boolean,
+    readingId: String?,
+    onRead: (ChatMessage) -> Unit,
     onRegenerate: () -> Unit
 ) {
     val listState = rememberLazyListState()
@@ -508,6 +523,7 @@ private fun ConversationTimeline(
                 pictureWork = pictureWork?.takeIf { it.messageId == msg.id },
                 picture = if (msg.pictureFile != null) pictureFor(msg) else null,
                 onSavePicture = onSavePicture,
+                readingId = readingId, onRead = onRead,
                 showsTryAgain = tryAgain && isLast,
                 onRegenerate = onRegenerate
             )
@@ -524,6 +540,8 @@ private fun MessageRow(
     pictureWork: PictureWork?,
     picture: File?,
     onSavePicture: suspend (ChatMessage) -> Boolean,
+    readingId: String?,
+    onRead: (ChatMessage) -> Unit,
     showsTryAgain: Boolean,
     onRegenerate: () -> Unit
 ) {
@@ -543,13 +561,25 @@ private fun MessageRow(
                     color = palette.userBubble,
                     modifier = Modifier.padding(start = 44.dp)
                 ) {
-                    Text(
-                        text = message.content,
-                        fontSize = 15.sp,
-                        lineHeight = 22.sp,
-                        color = palette.inkPrimary,
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
-                    )
+                    Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+                        val content = message.content
+                        val document = content.isLocalDocument() && content.contains("\n\nQuestion: ")
+                        if (document) {
+                            var expanded by remember(message.id) { mutableStateOf(false) }
+                            TextButton(onClick = { expanded = !expanded }) {
+                                Icon(if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                                    if (expanded) "Hide excerpt" else "Show excerpt")
+                                Text(content.documentLabel(), maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            }
+                            if (expanded) Text(content.documentExcerpt(), fontSize = 14.sp, color = palette.inkSecondary)
+                        }
+                        Text(
+                            text = if (document) content.documentQuestion() else content,
+                            fontSize = 15.sp,
+                            lineHeight = 22.sp,
+                            color = palette.inkPrimary
+                        )
+                    }
                 }
             }
 
@@ -667,6 +697,11 @@ private fun MessageRow(
             if (actions.any) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     if (actions.copy) {
+                        val reading = readingId == message.id
+                        IconButton(onClick = { onRead(message) }) {
+                            Icon(if (reading) Icons.Outlined.Stop else Icons.Outlined.VolumeUp,
+                                if (reading) "Stop reading" else "Read aloud", tint = palette.inkMuted)
+                        }
                         Icon(
                             Icons.Outlined.ContentCopy,
                             contentDescription = "Copy reply",
@@ -820,18 +855,30 @@ private fun ComposerBar(state: CloudlessUiState, vm: CloudlessViewModel) {
             .padding(horizontal = 14.dp, vertical = 10.dp)
     ) {
         Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Box(modifier = Modifier.fillMaxWidth()) {
-                if (state.composerText.isEmpty()) {
-                    Text("Ask anything", fontSize = 15.sp, color = palette.inkMuted)
+            state.document?.let { doc ->
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(doc.label, modifier = Modifier.weight(1f), maxLines = 2, overflow = TextOverflow.Ellipsis,
+                        color = palette.inkSecondary, fontSize = 13.sp)
+                    TextButton(onClick = { vm.attach(null) }) { Text("Remove") }
                 }
-                BasicTextField(
-                    value = state.composerText,
-                    onValueChange = { vm.setComposerText(it) },
-                    textStyle = TextStyle(fontSize = 15.sp, color = palette.inkPrimary),
-                    cursorBrush = SolidColor(palette.accent),
-                    maxLines = 5,
-                    modifier = Modifier.fillMaxWidth()
-                )
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                AttachButton(state, vm)
+                Box(modifier = Modifier.weight(1f)) {
+                    if (state.composerText.isEmpty()) {
+                        Text(if (state.document == null) "Ask anything" else "Summarize this excerpt",
+                            fontSize = 15.sp, color = palette.inkMuted)
+                    }
+                    BasicTextField(
+                        value = state.composerText,
+                        onValueChange = { vm.setComposerText(it) },
+                        textStyle = TextStyle(fontSize = 15.sp, color = palette.inkPrimary),
+                        cursorBrush = SolidColor(palette.accent),
+                        maxLines = 5,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+                SpeechButton(state, vm)
             }
 
             Row(
@@ -889,7 +936,9 @@ private fun ComposerBar(state: CloudlessUiState, vm: CloudlessViewModel) {
                     }
                 }
 
-                TextButton(modifier = Modifier.semantics {
+                if (state.localDocumentChat) {
+                    Text("Local only", color = palette.inkSecondary, fontSize = 13.sp, modifier = Modifier.padding(10.dp))
+                } else TextButton(modifier = Modifier.semantics {
                     contentDescription = if (state.settings.webSearchEnabled) "Automatic web search on. Edit a one-time search"
                         else "Local only. Edit a one-time web search"
                 }, enabled = !state.isGenerating, onClick = {
@@ -909,7 +958,7 @@ private fun ComposerBar(state: CloudlessUiState, vm: CloudlessViewModel) {
                         Icon(Icons.Outlined.Stop, contentDescription = "Stop generating", tint = palette.canvas, modifier = Modifier.size(16.dp))
                     }
                 } else {
-                    val canSend = state.composerText.isNotBlank()
+                    val canSend = !state.listening && (state.composerText.isNotBlank() || state.document != null)
                     Box(
                         contentAlignment = Alignment.Center,
                         modifier = Modifier
@@ -1037,5 +1086,71 @@ private fun WebSourcesCard(sources: List<WebSource>) {
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun SpeechButton(state: CloudlessUiState, vm: CloudlessViewModel) {
+    val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { allowed ->
+        if (allowed) vm.dictate() else vm.reportError("Allow microphone access in Settings to dictate.")
+    }
+    when {
+        state.listening -> TextButton(onClick = vm::stopSpeech) { Text("Cancel mic") }
+        state.readingId != null -> IconButton(onClick = vm::stopSpeech) { Icon(Icons.Outlined.Stop, "Stop reading") }
+        else -> IconButton(onClick = {
+            if (android.os.Build.VERSION.SDK_INT >= 31) permission.launch(android.Manifest.permission.RECORD_AUDIO)
+            else vm.reportError("Offline dictation requires Android 12 or later.")
+        }) { Icon(Icons.Outlined.Mic, "Dictate on device") }
+    }
+}
+
+@Composable
+private fun AttachButton(state: CloudlessUiState, vm: CloudlessViewModel) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var preview by remember(state.activeConversationId) { mutableStateOf<LocalDocument?>(null) }
+    var reading by remember { mutableStateOf(false) }
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) scope.launch {
+            reading = true
+            try {
+                preview = withContext(Dispatchers.IO) { readDocument(context, uri, state.deviceRamGB) }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: IllegalArgumentException) {
+                vm.reportError(e.message ?: "Choose a readable PDF or UTF-8 text file.")
+            } catch (_: Exception) {
+                vm.reportError("Cannot read that document. Choose unlocked PDF or UTF-8 text.")
+            } finally {
+                reading = false
+            }
+        }
+    }
+    IconButton(enabled = !reading && !state.listening, onClick = {
+        val types = if (android.os.Build.VERSION.SDK_INT >= 35) arrayOf("text/*", "application/pdf") else arrayOf("text/*")
+        picker.launch(types)
+    }) {
+        if (reading) CircularProgressIndicator(modifier = Modifier.size(18.dp))
+        else Icon(Icons.Outlined.AttachFile, "Attach a local document")
+    }
+    preview?.let { doc ->
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { preview = null },
+            title = { Text(doc.label, maxLines = 2, overflow = TextOverflow.Ellipsis) },
+            text = {
+                Column {
+                    Text("Only the selected text is saved in chat. Web search stays off for this chat.")
+                    if (doc.parts.size > 1) Row {
+                        TextButton(enabled = doc.index > 0, onClick = { preview = doc.copy(index = doc.index - 1) }) { Text("Previous") }
+                        TextButton(enabled = doc.index < doc.parts.lastIndex, onClick = { preview = doc.copy(index = doc.index + 1) }) { Text("Next") }
+                    }
+                    androidx.compose.runtime.key(doc.index) {
+                        Text(doc.parts[doc.index], modifier = Modifier.heightIn(max = 240.dp).verticalScroll(rememberScrollState()))
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { vm.attach(doc); preview = null }) { Text("Attach") } },
+            dismissButton = { TextButton(onClick = { preview = null }) { Text("Cancel") } }
+        )
     }
 }

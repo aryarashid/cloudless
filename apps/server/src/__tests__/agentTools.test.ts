@@ -143,6 +143,23 @@ describe("agentTools & promptRouter multi-step awareness", () => {
     expect(standalone.imagePrompt).toContain("lighthouse");
   });
 
+  it("keeps complete calls separate on reused indices and ignores repeated names and id churn", () => {
+    const acc = new ToolCallAccumulator();
+    const large = JSON.stringify({ code: '"}\\{' + "x".repeat(100_000) });
+    acc.push([{ index: 0, id: "first", function: { name: "write", arguments: large.slice(0, 16) } }]);
+    for (let i = 16; i < large.length; i += 100) {
+      acc.push([{ index: 0, id: "id_" + i, function: { name: "write", arguments: large.slice(i, i + 100) } }]);
+    }
+    acc.push([{ id: "second", function: { name: "write", arguments: "{}" } }]);
+    acc.push([{ id: "second", function: { name: "write", arguments: "" } }]);
+    acc.push([{ function: { name: "close", arguments: "{}" } }]);
+    expect(acc.finish()).toEqual([
+      { id: "first", name: "write", arguments: large },
+      { id: "second", name: "write", arguments: "{}" },
+      { id: expect.stringMatching(/^call_/), name: "close", arguments: "{}" },
+    ]);
+  });
+
   it("accumulates streamed tool_calls and parses inline <tool_call> fallbacks", () => {
     const acc = new ToolCallAccumulator();
     acc.push([{ index: 0, id: "call_1", function: { name: "generate_" } }]);

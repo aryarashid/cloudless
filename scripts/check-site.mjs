@@ -379,6 +379,9 @@ const iosSchema = softwareSchemas.find(schema => schema.downloadUrl?.startsWith(
 if (iosSchema?.softwareVersion !== publishedChannels.apple.version) problems.push("iOS softwareVersion and channels.json disagree");
 for (const [name, content] of [["index.html", index], ["llms.txt", read("apps/site/llms.txt")], ["README.md", readme]]) {
   if (!content.includes(`v${publishedChannels.apple.version}`)) problems.push(`${name}: missing verified iOS version`);
+  if (publishedChannels.googlePlay.public && !content.includes(`https://play.google.com/store/apps/details?id=${publishedChannels.googlePlay.id}`)) {
+    problems.push(`${name}: missing the public Google Play link`);
+  }
   if (!publishedChannels.googlePlay.public && content.includes("https://play.google.com/store/apps/details")) {
     problems.push(`${name}: links customers to an unavailable Google Play listing`);
   }

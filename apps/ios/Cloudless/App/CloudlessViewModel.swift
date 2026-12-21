@@ -12,6 +12,13 @@ public final class CloudlessViewModel {
     public var activeConversationID: UUID?
     public var searchQuery: String = ""
     public var composerText: String = ""
+    var document: LocalDocument?
+    let speech = LocalSpeech()
+    var localDocumentChat: Bool {
+        document != nil || activeConversation?.messages.contains {
+            $0.role == .user && $0.content.hasPrefix(LocalDocument.marker)
+        } == true
+    }
     public var modelSelection: ModelSelection = .auto
 
     public var installedModelIDs: Set<String> = []
@@ -166,6 +173,8 @@ public final class CloudlessViewModel {
 
     public func newChat() {
         saveCurrentDraft()
+        speech.stop()
+        document = nil
         stopGeneration()
         activeGenerationError = nil
         activeConversationID = nil
@@ -174,6 +183,8 @@ public final class CloudlessViewModel {
 
     public func selectConversation(_ id: UUID) {
         saveCurrentDraft()
+        speech.stop()
+        document = nil
         stopGeneration()
         activeGenerationError = nil
         activeConversationID = id
@@ -184,6 +195,8 @@ public final class CloudlessViewModel {
     public func deleteConversation(_ id: UUID) {
         drafts.removeValue(forKey: draftKey(for: id))
         if activeConversationID == id {
+            speech.stop()
+            document = nil
             stopGeneration()
             activeConversationID = nil
             composerText = drafts[draftKey(for: nil)] ?? ""
@@ -287,14 +300,18 @@ public final class CloudlessViewModel {
     }
 
     public func sendPrompt(_ overrideText: String? = nil, searchOnce: String? = nil) {
-        let text = (overrideText ?? composerText).trimmingCharacters(in: .whitespacesAndNewlines)
+        let question = (overrideText ?? composerText).trimmingCharacters(in: .whitespacesAndNewlines)
+        let attachment = overrideText == nil ? document : nil
+        let text = attachment?.message(question.isEmpty ? "Summarize this excerpt." : question) ?? question
+        let isDocument = text.hasPrefix(LocalDocument.marker)
         guard !text.isEmpty, !isGenerating else { return }
 
         reviewPrompt?.cancelPendingRequest()
 
         // A picture request is answered with a picture, or with why this device can't make one.
-        let picture = ImageIntentDetector.detect(text)
-        if picture.isImageRequest && searchOnce == nil {
+        speech.stop()
+        let picture = ImageIntentDetector.detect(question)
+        if !isDocument && picture.isImageRequest && searchOnce == nil {
             sendPictureRequest(text: text, prompt: picture.imagePrompt, overrideText: overrideText)
             return
         }
@@ -308,17 +325,19 @@ public final class CloudlessViewModel {
         drafts.removeValue(forKey: draftKey(for: activeConversationID))
         // Regenerate and starter prompts send their own text, so what is typed in the composer stays.
         if overrideText == nil {
+            document = nil
             composerText = ""
         }
         activeGenerationError = nil
 
+        let title = isDocument ? String(text.dropFirst(LocalDocument.marker.count).prefix { $0 != "\n" }) : text
         let convID: UUID
         // The question before this one, for a follow-up such as "search the web for the answer".
         let previousUserPrompt = WebSearchIntent.lastTopic(in: (activeConversation?.messages ?? []).filter { $0.role == .user }.map(\.content))
         if let existingID = activeConversationID, conversations.contains(where: { $0.id == existingID }) {
             convID = existingID
         } else {
-            let created = Conversation(title: ChatStore.makeTitle(from: text))
+            let created = Conversation(title: ChatStore.makeTitle(from: title))
             conversations.insert(created, at: 0)
             activeConversationID = created.id
             convID = created.id
@@ -327,17 +346,17 @@ public final class CloudlessViewModel {
         guard let convIndex = conversations.firstIndex(where: { $0.id == convID }) else { return }
         conversations[convIndex].messages.append(ChatMessage(role: .user, content: text))
         if conversations[convIndex].messages.count == 1 {
-            conversations[convIndex].title = ChatStore.makeTitle(from: text)
+            conversations[convIndex].title = ChatStore.makeTitle(from: title)
         }
         conversations[convIndex].updatedAt = Date()
 
-        let decision = PromptRouter.classify(text)
+        let decision = PromptRouter.classify(isDocument ? "Summarize the document" : text)
         guard let chosenModel = resolveModel(for: decision) else {
             showSettings = true
             return
         }
 
-        let webQuery = searchOnce ?? (settings.webSearchEnabled
+        let webQuery = localDocumentChat ? nil : searchOnce ?? (settings.webSearchEnabled
             ? WebSearchIntent.query(for: text, previousUserPrompt: previousUserPrompt) : nil)
 
         let assistantID = UUID()
@@ -468,7 +487,7 @@ public final class CloudlessViewModel {
               let lastUser = conversations[idx].messages.last(where: { $0.role == .user }) else { return }
         // Guard before modifying or persisting history so removing the last model never erases a turn.
         // Pictures don't use the chat models, so a picture request can be asked again without one.
-        guard isReadyToChat || ImageIntentDetector.detect(lastUser.content).isImageRequest else {
+        guard isReadyToChat || (!lastUser.content.hasPrefix(LocalDocument.marker) && ImageIntentDetector.detect(lastUser.content).isImageRequest) else {
             showSettings = true
             return
         }

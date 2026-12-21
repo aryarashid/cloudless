@@ -419,6 +419,89 @@ describe("local HTTP API", () => {
     expect(choices.at(-1)?.finish_reason).toBe("stop");
   });
 
+  it("round trips a client tool and output limits over JSON and SSE without executing it", async () => {
+    const { stream } = await startApi();
+    db.updateSettings({ localApiEnabled: true });
+    const tools = [{ type: "function", function: { name: "read_file", description: "Read", parameters: { type: "object" } } }];
+    const call = { id: "first", name: "read_file", arguments: '{"path":"doc.md"}' };
+    const wire = { id: call.id, type: "function", function: { name: call.name, arguments: call.arguments } };
+    const prompt = { model: modelId, tools, messages: [{ role: "user", content: "Read doc.md" }] };
+    const reply = { ...engineCompletion, content: "", reasoning: null, toolCalls: [call], finishReason: "stop" };
+    const url = "/v1/chat/completions";
+    stream.mockResolvedValueOnce(reply).mockResolvedValueOnce(reply);
+    const result = await json(url, "POST", { ...prompt, tool_choice: "required", max_completion_tokens: 123 });
+    expect(result.choices[0]).toEqual({ index: 0, finish_reason: "tool_calls",
+      message: { role: "assistant", content: null, tool_calls: [wire] } });
+    expect(stream.mock.calls[0]?.[0]).toMatchObject({ maxTokens: 123, tools, toolChoice: "required" });
+    const response = await request(url, "POST", { ...prompt, stream: true, max_tokens: 120, parallel_tool_calls: false });
+    const frames = (await response.text()).trim().split("\n\n").map(line => line.slice(6));
+    expect(frames.pop()).toBe("[DONE]");
+    expect(frames.map(line => JSON.parse(line).choices[0])).toMatchObject([
+      { delta: { role: "assistant" } }, { delta: { tool_calls: [{ index: 0, ...wire }] } }, { finish_reason: "tool_calls" },
+    ]);
+    expect(stream.mock.calls[1]?.[0]).toMatchObject({ maxTokens: 120, parallelToolCalls: false });
+    const messages = [...prompt.messages, result.choices[0].message, { role: "tool", tool_call_id: call.id, content: "hello" }];
+    await json(url, "POST", { ...prompt, messages, tool_choice: "none" });
+    expect(stream.mock.calls[2]?.[0]).toMatchObject({ messages, toolChoice: "none" });
+  });
+
+  it("never sends truncated or unrequested function calls to the client", async () => {
+    const { stream } = await startApi();
+    db.updateSettings({ localApiEnabled: true });
+    const url = "/v1/chat/completions";
+    const tool = { type: "function", function: { name: "read_file" } };
+    const input = { messages: [{ role: "user", content: "Read doc.md" }], tools: [tool], tool_choice: tool };
+    const call = { id: "a", name: "read_file", arguments: '{"path":"' };
+    stream.mockResolvedValueOnce({ ...engineCompletion, finishReason: "length", toolCalls: [call] });
+    const result = await json(url, "POST", input);
+    expect(result.choices[0].finish_reason).toBe("length");
+    expect(result.choices[0].message.tool_calls).toBeUndefined();
+    for (const bad of [call, { ...call, name: "run_command", arguments: "{}" }]) {
+      stream.mockResolvedValueOnce({ ...engineCompletion, finishReason: "tool_calls", toolCalls: [bad] });
+      const response = await request(url, "POST", input);
+      expect(response.status).toBe(502);
+    }
+    stream.mockResolvedValueOnce({ ...engineCompletion, finishReason: "tool_calls", toolCalls: [{ ...call, arguments: "{}" }] });
+    const none = await json(url, "POST", { ...input, tool_choice: "none" });
+    expect(none.choices[0].message.tool_calls).toBeUndefined();
+    expect(none.choices[0].finish_reason).toBe("stop");
+  });
+
+  it("allows only validated local image parts with an installed projector", async () => {
+    const { stream, runtime, modelManager } = await startApi();
+    db.updateSettings({ localApiEnabled: true });
+    const url = "/v1/chat/completions";
+    const image = (url: string) => ({ type: "image_url", image_url: { url } });
+    const prompt = (url: string) => ({ messages: [{ role: "user", content: [{ type: "text", text: "Read" }, image(url)] }] });
+    const valid = prompt("data:image/png;base64," + IMAGE_FIXTURES.png);
+    expect((await request(url, "POST", prompt("https://example.org/picture.png"))).status).toBe(400);
+    expect((await request(url, "POST", prompt("data:image/png;base64,YQ=="))).status).toBe(400);
+    expect((await request(url, "POST", valid)).status).toBe(422);
+    runtime.supportsVision = () => true;
+    expect((await request(url, "POST", valid)).status).toBe(422);
+    modelManager.getMmprojPath = () => "/fixture/mmproj.gguf";
+    await json(url, "POST", valid);
+    expect(stream).toHaveBeenCalledOnce();
+    expect(stream.mock.calls[0]?.[0]).toMatchObject({ ...valid, mmprojPath: "/fixture/mmproj.gguf" });
+  });
+
+  it("rejects malformed tools, orphan results, invalid limits and unfinished client calls", async () => {
+    const { stream } = await startApi();
+    db.updateSettings({ localApiEnabled: true });
+    const fn = { name: "read_file", arguments: "{}" };
+    const assistant = { role: "assistant", content: null, tool_calls: [{ id: "a", type: "function", function: fn }] };
+    for (const fields of [
+      { tools: [{}] }, { tools: [{ type: "function", function: { name: "bad name" } }] },
+      { tool_choice: "required" }, { max_tokens: -1 }, { max_completion_tokens: 0 }, { max_tokens: 1.2 },
+      { messages: [{ role: "tool", content: "hi", tool_call_id: "a" }] },
+      { messages: [assistant, { role: "tool", content: "hi", tool_call_id: "b" }] }, { messages: [assistant] },
+    ]) {
+      const response = await request("/v1/chat/completions", "POST", { messages: [{ role: "user", content: "hi" }], ...fields });
+      expect(response.status).toBe(400);
+    }
+    expect(stream).not.toHaveBeenCalled();
+  });
+
   it("gates both OpenAI endpoints on the saved local API setting", async () => {
     const { stream } = await startApi();
     const prompt = { model: modelId, messages: [{ role: "user", content: text.prompt }], stream: false };
@@ -787,6 +870,7 @@ it("pauses background downloads over HTTP, broadcasts durable bytes, resumes by 
     const response = await fetch(base + "/api/events", { signal: stop.signal });
     const events: ServerEvent[] = [];
     readEvents = collectServerEvents(response, events, stop.signal);
+    await json("/api/setup/resume", "POST");
     await json("/api/setup/start", "POST", {});
     await vi.waitFor(async () => expect(await readFile(part)).toEqual(chunk));
     // A download setup starts in the background never removes a model to make room.

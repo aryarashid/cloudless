@@ -115,7 +115,9 @@ public struct ChatView: View {
         .onChange(of: reviewIsQuiet) { _, quiet in
             if !quiet { scheduledReview = nil }
         }
-        .onDisappear { scheduledReview = nil }
+        .onDisappear { scheduledReview = nil; vm.speech.stop() }
+        .onChange(of: scenePhase) { _, phase in if phase == .background { vm.speech.stop() } }
+        .onChange(of: vm.showSettings) { _, shown in if shown { vm.speech.stop() } }
         .task(id: scheduledReview) { [scheduledReview] in
             guard let replyID = scheduledReview else { return }
             await vm.reviewPrompt?.requestAfterDwell(for: replyID) {
@@ -576,6 +578,7 @@ public struct ChatView: View {
                     ForEach(conv.messages) { msg in
                         MessageRow(
                             message: msg,
+                            speech: vm.speech,
                             isLastAssistant: msg.id == conv.messages.last?.id && msg.role == .assistant,
                             isStreaming: vm.isGenerating && msg.id == conv.messages.last?.id,
                             isSearching: vm.searchingMessageID == msg.id,
@@ -640,34 +643,63 @@ public struct ChatView: View {
     private var composerBar: some View {
         VStack(spacing: 8) {
             VStack(spacing: 8) {
-                TextField("Ask anything", text: $vm.composerText, axis: .vertical)
-                    .lineLimit(1...6)
-                    .font(.body)
-                    .foregroundStyle(CloudlessTheme.inkPrimary)
-                    .focused($composerFocused)
-                    .submitLabel(.send)
-                    .onSubmit {
-                        if !vm.composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                            vm.sendPrompt()
-                        }
+                if let document = vm.document {
+                    HStack {
+                        Text(document.label).font(.caption).lineLimit(2)
+                        Spacer()
+                        Button("Remove") { vm.document = nil }.font(.caption)
                     }
+                }
+                if vm.speech.listening {
+                    HStack {
+                        Text(vm.speech.transcript.isEmpty ? "Listening…" : vm.speech.transcript)
+                            .font(.callout).lineLimit(3)
+                        Spacer()
+                        Button("Cancel") { vm.speech.stop() }
+                    }
+                }
+                HStack(spacing: 4) {
+                    AttachDocumentButton(vm: vm)
+                    TextField(vm.document == nil ? "Ask anything" : "Summarize this excerpt", text: $vm.composerText, axis: .vertical)
+                        .lineLimit(1...6)
+                        .font(.body)
+                        .foregroundStyle(CloudlessTheme.inkPrimary)
+                        .focused($composerFocused)
+                        .submitLabel(.send)
+                        .onSubmit {
+                            if !vm.speech.listening { vm.sendPrompt() }
+                        }
+                    Button {
+                        if vm.speech.readingID != nil { vm.speech.stop() }
+                        else if vm.speech.listening { vm.speech.finish(into: vm) }
+                        else { vm.speech.dictate(into: vm) }
+                    } label: {
+                        Image(systemName: vm.speech.readingID != nil ? "stop.fill" : vm.speech.listening ? "checkmark" : "mic")
+                            .frame(minWidth: 44, minHeight: 44)
+                    }
+                    .accessibilityLabel(vm.speech.readingID != nil ? "Stop reading" : vm.speech.listening ? "Finish dictation" : "Dictate on device")
+                }
 
                 HStack(spacing: 10) {
                     modelPickerMenu
-                    Button {
-                        searchOnceShown = true
-                    } label: {
-                        Label(vm.settings.webSearchEnabled ? "Auto web" : "Local only", systemImage: "globe")
-                            .font(.caption)
-                            .frame(minHeight: 44)
-                            .contentShape(Rectangle())
-                            .padding(.vertical, dynamicTypeSize.isAccessibilitySize ? 0 : -10)
-                    }
-                    .accessibilityLabel("Web search, \(vm.settings.webSearchEnabled ? "automatic" : "local only")")
-                    .accessibilityHint("Edit a query and search DuckDuckGo once")
-                    .disabled(vm.isGenerating)
-                    .sheet(isPresented: $searchOnceShown) {
-                        SearchOnceSheet(vm: vm)
+                    if vm.localDocumentChat {
+                        Label("Local only", systemImage: "lock").font(.caption)
+                    } else {
+                        Button {
+                            searchOnceShown = true
+                        } label: {
+                            Label(vm.settings.webSearchEnabled ? "Auto web" : "Local only", systemImage: "globe")
+                                .font(.caption)
+                                .frame(minHeight: 44)
+                                .contentShape(Rectangle())
+                                .padding(.vertical, dynamicTypeSize.isAccessibilitySize ? 0 : -10)
+                        }
+                        .accessibilityLabel("Web search, \(vm.settings.webSearchEnabled ? "automatic" : "local only")")
+                        .accessibilityHint("Edit a query and search DuckDuckGo once")
+                        .disabled(vm.isGenerating)
+                        .sheet(isPresented: $searchOnceShown) {
+                            SearchOnceSheet(vm: vm)
+                        }
                     }
 
                     Spacer()
@@ -688,7 +720,7 @@ public struct ChatView: View {
                         }
                         .accessibilityLabel("Stop generating")
                     } else {
-                        let canSend = !vm.composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                        let canSend = !vm.speech.listening && (vm.document != nil || !vm.composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                         Button {
                             vm.sendPrompt()
                         } label: {
@@ -800,6 +832,7 @@ func offersTryAgain(messages: [ChatMessage], isGenerating: Bool) -> Bool {
 
 private struct MessageRow: View {
     let message: ChatMessage
+    let speech: LocalSpeech
     let isLastAssistant: Bool
     let isStreaming: Bool
     var isSearching = false
@@ -817,14 +850,23 @@ private struct MessageRow: View {
             VStack(alignment: .leading, spacing: 12) {
                 HStack {
                     Spacer(minLength: 44)
-                    Text(message.content)
-                        .font(.body)
-                        .foregroundStyle(CloudlessTheme.inkPrimary)
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 10)
-                        .background(CloudlessTheme.userBubble)
-                        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-                        .textSelection(.enabled)
+                    VStack(alignment: .leading, spacing: 8) {
+                        if let document = LocalDocument.display(message.content) {
+                            DisclosureGroup(document.label) {
+                                Text(document.excerpt).font(.callout).foregroundStyle(CloudlessTheme.inkSecondary)
+                            }
+                            Text(document.question)
+                        } else {
+                            Text(message.content)
+                        }
+                    }
+                    .font(.body)
+                    .foregroundStyle(CloudlessTheme.inkPrimary)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
+                    .background(CloudlessTheme.userBubble)
+                    .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                    .textSelection(.enabled)
                 }
 
                 if showsTryAgain {
@@ -926,6 +968,12 @@ private struct MessageRow: View {
                 if actions.any {
                     HStack(spacing: 14) {
                         if actions.copy {
+                            let reading = speech.readingID == message.id
+                            Button { speech.read(message) } label: {
+                                Image(systemName: reading ? "stop.fill" : "speaker.wave.2")
+                                    .frame(minWidth: 44, minHeight: 44)
+                            }
+                            .accessibilityLabel(reading ? "Stop reading" : "Read aloud")
                             Button {
                                 Clipboard.copy(message.content)
                                 copied = true

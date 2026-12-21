@@ -762,6 +762,9 @@ export const api = {
       body: { answer },
     }),
 
+  library: (body: Record<string, string>) =>
+    request<import("@cloudless/shared").LibraryResult>("/api/library", { method: "POST", body }),
+
   // Attachments
   /** Reads the text out of a PDF, Word or Excel file. The file never leaves this computer. */
   extractAttachment: async (

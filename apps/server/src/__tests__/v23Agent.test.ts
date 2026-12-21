@@ -7,7 +7,7 @@ import type { ChatStreamEvent, HardwareProfile, ModelState, RunRecord, SetupStat
 import type { IImageRuntime, ILlamaRuntime, IModelManager, ImageGenerationOptions, ISetupOrchestrator } from "../engineTypes.js";
 import { ensureCloudlessDirs, resolveCloudlessPaths } from "../paths.js";
 import { createApiServer } from "../routes/api.js";
-import { routingHintFrom } from "../runtime/agentOrchestrator.js";
+import { COMPACTION_BACKOFF_TURNS, routingHintFrom } from "../runtime/agentOrchestrator.js";
 import { SYSTEM_GUIDANCE } from "../runtime/promptRouter.js";
 import { CloudlessDatabase } from "../storage/database.js";
 
@@ -548,6 +548,19 @@ describe("v2.3 run budget and endings", () => {
     expect(events.at(-1)).toMatchObject({ type: "done", message: { id: reply.id } });
     expect((await activity(chat.id)).at(-1)).toMatchObject({ status: "done", messageId: reply.id });
     expect(engine.stream).not.toHaveBeenCalled();
+  });
+
+  it("keeps comparison starters and library questions offline in linked projects", async () => {
+    const engine = await startApi(() => answer("Notes"), "v23-token");
+    const chat = db.createConversation(modelId);
+    await linkedProject(chat.id);
+    const attachments = [{ name: "a.txt", content: "Only Monday" }, { name: "b.txt", content: "Only Friday" }];
+    await streamChat(await send(chat.id, "Compare only the attached proposals. What is available?", { attachments }));
+    await streamChat(await send(chat.id, "Find the shipping date", {
+      attachments: attachments.map(file => ({ ...file, kind: "document", mimeType: "text/x-cloudless-passage" })),
+    }));
+    expect(engine.stream).toHaveBeenCalledTimes(2);
+    for (const [options] of engine.stream.mock.calls) expect(options.tools).toBeUndefined();
   });
 
   it("keeps project tools available for a summary that also needs workspace files", async () => {
@@ -1297,6 +1310,31 @@ describe("v2.3 run budget and endings", () => {
     await startApi(() => answer("unused"));
     expect(db.getRun(run.id)?.status).toBe("interrupted");
     expect((await activity(chat.id))[0]).toMatchObject({ id: run.id, status: "interrupted" });
+  });
+
+  it("discards a length-limited summary, answers normally and can compact on a later turn", async () => {
+    let summaries = 0;
+    await startApi((options) => {
+      if (!String(options.messages[0]?.content).startsWith("You compress chat history")) return answer("ok");
+      return ++summaries === 1
+        ? { ...answer("## Goal\n- an incomplete instruction"), finishReason: "length" }
+        : answer("## Goal\n- keep going");
+    });
+    const chat = db.createConversation(modelId);
+    for (let i = 0; i < 12; i++) {
+      db.addMessage({ conversationId: chat.id, role: i % 2 ? "assistant" : "user", content: `${i} ${"long text ".repeat(2_000)}` });
+    }
+    const first = await streamChat(await send(chat.id, "next"));
+    expect(summaries).toBe(1);
+    expect(first.some((event) => event.type === "context_compacted")).toBe(false);
+    expect(first.some((event) => event.type === "run_finished")).toBe(true);
+    expect(db.getPromptState(chat.id)?.compaction).toBeFalsy();
+    for (let i = 0; i < COMPACTION_BACKOFF_TURNS; i++) {
+      await streamChat(await send(chat.id, "continue"));
+      expect(summaries).toBe(1);
+    }
+    const retry = await streamChat(await send(chat.id, "again"));
+    expect(retry.some((event) => event.type === "context_compacted")).toBe(true);
   });
 
   it("records history compaction on the turn's run", async () => {

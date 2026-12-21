@@ -1,3 +1,4 @@
+import { LIBRARY_MIME } from "@cloudless/shared";
 import type { ChatAttachment, ChatMessage } from "@cloudless/shared";
 import {
   CheckIcon,
@@ -34,7 +35,7 @@ import { cn, copyText, isMac } from "~/lib/utils";
 
 import { ApprovalCard } from "./ApprovalCard";
 import { ImageCard, ImagePlaceholder } from "./GeneratedImages";
-import { MarkdownRenderer } from "./MarkdownRenderer";
+import { MarkdownRenderer, PassageContext } from "./MarkdownRenderer";
 import {
   ActivityLine,
   CompactionPill,
@@ -161,7 +162,7 @@ function ReasoningBlock({
 
 // ──────────────────────────────── User message ────────────────────────────────
 
-function FilePill({ file }: { file: ChatAttachment }) {
+function FilePill({ file, citation }: { file: ChatAttachment; citation?: string }) {
   const text = useRef<HTMLPreElement>(null);
   const Icon = file.kind === "image" ? ImageIcon : FileTextIcon;
   const pill = "flex min-h-8 max-w-full items-center gap-1.5 rounded-lg border bg-card px-2 text-xs";
@@ -179,10 +180,10 @@ function FilePill({ file }: { file: ChatAttachment }) {
     <Dialog>
       <DialogTrigger
         aria-label={`View text of ${file.name}`}
-        className={cn(pill, "hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring")}
+        className={citation ? "text-primary underline underline-offset-2" : cn(pill, "hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring")}
       >
-        {label}
-        <ChevronRightIcon aria-hidden="true" className="size-3.5 shrink-0 text-secondary-label" />
+        {citation ?? label}
+        {!citation && <ChevronRightIcon aria-hidden="true" className="size-3.5 shrink-0 text-secondary-label" />}
       </DialogTrigger>
       <DialogPopup className="max-w-2xl" initialFocus={text}>
         <DialogHeader className="pe-14">
@@ -408,6 +409,7 @@ function UserMessage({
 const FAILED_LINE = "select-text text-pretty [overflow-wrap:anywhere]";
 
 function AssistantMessage({
+  previousFiles,
   message,
   modelName,
   isLast,
@@ -419,6 +421,7 @@ function AssistantMessage({
   onUndoChanges,
   onAskToFix,
 }: {
+  previousFiles?: ChatAttachment[];
   message: ChatMessage;
   modelName: string | null;
   isLast: boolean;
@@ -458,6 +461,11 @@ function AssistantMessage({
       : notes?.status === "interrupted"
         ? "interrupted"
         : null;
+  const passages = previousFiles?.filter(file => file.mimeType === LIBRARY_MIME);
+  const renderCitation = passages?.length ? (label: string) => {
+    const file = passages.find(item => item.name.startsWith(label + " "));
+    return file ? <FilePill file={file} citation={label} /> : label;
+  } : undefined;
   const undoChanges = onUndoChanges ? () => onUndoChanges(message.id) : undefined;
 
   return (
@@ -481,7 +489,9 @@ function AssistantMessage({
         </div>
       )}
       {hasText ? (
-        <MarkdownRenderer content={message.content} onAskToFix={onAskToFix} />
+        <PassageContext value={renderCitation}>
+          <MarkdownRenderer content={message.content} onAskToFix={onAskToFix} />
+        </PassageContext>
       ) : (
         images.length === 0 && (
           <p className={cn("text-muted-foreground text-sm", failed && FAILED_LINE)}>
@@ -492,6 +502,12 @@ function AssistantMessage({
                 : "No reply was written."}
           </p>
         )
+      )}
+      {hasText && passages && passages.length > 0 && (
+        <div className="mt-3 flex flex-wrap items-center gap-1.5" aria-label="Document sources">
+          <span className="text-xs text-muted-foreground">Check excerpts</span>
+          {passages.map(file => <FilePill key={file.name} file={file} />)}
+        </div>
       )}
       {hasText && sources.length > 0 && <SourcesRow sources={sources} />}
       {notes && notes.memoryEvents.length > 0 && (
@@ -550,6 +566,7 @@ function AssistantMessage({
 }
 
 export interface MessageBubbleProps {
+  previousFiles?: ChatAttachment[];
   message: ChatMessage;
   /** Friendly name of the model that wrote an assistant message. */
   modelName?: string | null;
@@ -576,6 +593,7 @@ export interface MessageBubbleProps {
 }
 
 export const MessageBubble = memo(function MessageBubble({
+  previousFiles,
   message,
   modelName = null,
   isLast = false,
@@ -591,6 +609,7 @@ export const MessageBubble = memo(function MessageBubble({
   if (message.role === "user") return <UserMessage message={message} onEdit={onEdit} />;
   return (
     <AssistantMessage
+      previousFiles={previousFiles}
       isLast={isLast}
       message={message}
       modelName={modelName}

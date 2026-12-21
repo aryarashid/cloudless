@@ -1,3 +1,4 @@
+import { library } from "./library.js";
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -729,6 +730,10 @@ export class CloudlessDatabase {
       `);
       this.transaction(() => {
         this.sqlite!.exec(`
+        CREATE TABLE IF NOT EXISTS library_files (
+          id TEXT PRIMARY KEY, collection TEXT NOT NULL, name TEXT NOT NULL, passages INTEGER NOT NULL,
+          chunks TEXT NOT NULL, vectors BLOB NOT NULL, UNIQUE(collection, name)
+        ) STRICT;
         CREATE TABLE IF NOT EXISTS conversations (
           id TEXT PRIMARY KEY, title TEXT NOT NULL, modelId TEXT NOT NULL,
           createdAt INTEGER NOT NULL, updatedAt INTEGER NOT NULL, pinned INTEGER NOT NULL, workspace_path TEXT
@@ -2609,6 +2614,11 @@ export class CloudlessDatabase {
       if (!current.some((item) => item.token === token)) return;
       this.writeJson({ ...this.state, fileSnapshots: current.filter((item) => item.token !== token) });
     }
+  }
+
+  library(body: Record<string, unknown>) {
+    if (!this.sqlite) throw new StoreValidationError(503, "The document library requires SQLite.");
+    return library(this.sqlite, body);
   }
 
   getSettings(): StoredSettings {

@@ -163,3 +163,31 @@ export async function readImageText(file: Blob, signal?: AbortSignal): Promise<s
     await Promise.allSettled([worker?.terminate()]);
   }
 }
+
+/** Keep physical page numbers when indexing selectable PDF text. */
+export async function readLibraryPdf(file: File) {
+  GlobalWorkerOptions.workerSrc = new URL(pdfWorker, location.href).href;
+  const task = getDocument({ data: new Uint8Array(await file.arrayBuffer()), BinaryDataFactory: PdfScanDecoders,
+    useWorkerFetch: false, enableXfa: false });
+  try {
+    const pdf = await task.promise;
+    if (pdf.numPages > 250) throw new Error("Split PDFs over 250 pages into smaller files.");
+    const pages: string[] = [];
+    let size = 0;
+    let unreadable = 0;
+    for (let n = 1; n <= pdf.numPages; n++) {
+      const page = await pdf.getPage(n);
+      const text = (await page.getTextContent()).items.map(item =>
+        "str" in item ? item.str + (item.hasEOL ? "\n" : " ") : "").join("").trim();
+      page.cleanup();
+      if (!text) { unreadable++; continue; }
+      size += text.length;
+      if (size > 250000) throw new Error("Split PDFs with more than 250,000 characters into smaller files.");
+      pages.push(`[Page ${n}]\n${text}`);
+    }
+    if (!pages.length) throw new Error("No selectable text. Use Read scanned pages in chat for scans.");
+    return { content: pages.join("\n\n"), unreadable };
+  } finally {
+    await task.destroy();
+  }
+}

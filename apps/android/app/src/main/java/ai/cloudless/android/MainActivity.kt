@@ -18,6 +18,11 @@ import ai.cloudless.android.ui.usesDarkAppearance
 class MainActivity : ComponentActivity() {
     private val viewModel: CloudlessViewModel by viewModels()
 
+    override fun onStop() {
+        viewModel.stopSpeech()
+        super.onStop()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()

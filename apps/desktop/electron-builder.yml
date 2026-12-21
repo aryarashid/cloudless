@@ -17,6 +17,8 @@ files:
 extraResources:
   - from: ../server/dist/server.mjs
     to: server.mjs
+  - from: ../server/resources/potion-8m.bin
+    to: potion-8m.bin
   - from: ../web/dist
     to: web
   # Model and engine licences travel with the app, not only with the repository.
