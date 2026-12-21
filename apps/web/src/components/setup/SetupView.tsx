@@ -173,8 +173,8 @@ function describeStage(setup: SetupStatus, trio: ModelState[]): Stage {
     case "downloading_first": {
       const current = downloading ?? first;
       return {
-        headline: `Getting ${current ? modelLabel(current) : firstName} ready first so you can start chatting right away`,
-        detail: current ? downloadDetail(current) : "",
+        headline: `Preparing ${current ? modelLabel(current) : firstName} for your first chat`,
+        detail: current ? [downloadDetail(current), current.etaSeconds == null && current.status === "downloading" ? "Estimating time left…" : ""].filter(Boolean).join(" · ") : "",
         progress: current ? downloadFraction(current) : null,
       };
     }
@@ -197,7 +197,7 @@ function describeStage(setup: SetupStatus, trio: ModelState[]): Stage {
   }
 }
 
-function ModelRow({ model, isNext, idle }: { model: ModelState; isNext: boolean; idle: boolean }) {
+function ModelRow({ model, isNext, idle, optional }: { model: ModelState; isNext: boolean; idle: boolean; optional: boolean }) {
   const role = modelRole(model);
   const installed = isInstalled(model);
   const active = model.status === "downloading" || model.status === "verifying";
@@ -228,7 +228,7 @@ function ModelRow({ model, isNext, idle }: { model: ModelState; isNext: boolean;
     status = (
       <span className="tabular-nums">
         {size ? `${size} · ` : ""}
-        {isNext || isInProgress(model) ? "Up next" : "Later"}
+        {isNext || isInProgress(model) ? "Up next" : optional ? "Optional" : "Later"}
       </span>
     );
   }
@@ -323,6 +323,7 @@ export function SetupView({
     ?? remaining.find((model) => !dismissedModelIds.includes(model.definition.id))
     ?? remaining[0] ?? trio.find((model) => !isInstalled(model));
   const nextId = nextModel?.definition.id;
+  const needsFirstModel = !trio.some(isInstalled);
   const additional = trio.filter((model) => model.definition.id !== nextId && !isInstalled(model) && !dismissedModelIds.includes(model.definition.id));
   const bytesRemaining = additional.reduce((sum, model) => sum + Math.max(0, (model.totalBytes || model.definition.sizeBytes) - model.downloadedBytes), 0);
   // While a model downloads, the model list is the only way to stop it or pick a smaller one.
@@ -352,13 +353,14 @@ export function SetupView({
         <p className="mt-2 text-center text-muted-foreground text-sm">
           {awaitingChoice && !manualDownload
             ? "Choose a model to start chatting on this computer."
-            : "Setting up Cloudless on this computer."}
+            : "One model is enough to start. Add others any time in Settings."}
         </p>
 
         <p className="surface-raised mt-4 inline-block max-w-full rounded-2xl px-3 py-1.5 text-center text-muted-foreground text-xs leading-snug">
           {summary ? (
             <>
               Tailored for your <span className="font-medium text-foreground">{summary}</span>
+              {setup.hardware?.freeDiskGB > 0 && <span className="block">Free disk space: {Math.floor(setup.hardware.freeDiskGB)} GB</span>}
             </>
           ) : (
             "Getting to know your computer"
@@ -374,7 +376,8 @@ export function SetupView({
               trio.map((model) => (
                 <ModelRow
                   idle={awaitingChoice && !manualDownload}
-                  isNext={model.definition.id === nextId}
+                  isNext={needsFirstModel && model.definition.id === nextId}
+                  optional={!setup.additionalModelsRequested || dismissedModelIds.includes(model.definition.id)}
                   key={model.definition.id}
                   model={model}
                 />
@@ -470,7 +473,7 @@ export function SetupView({
                   <div className="mt-4">
                     {setup.phase === "downloading_first" && additional.length > 0 && onBackgroundDownloads && (
                       <label className="mb-3 flex items-start gap-2 text-xs leading-5 text-muted-foreground">
-                        <input className="mt-1 accent-primary" type="checkbox" checked={!setup.backgroundDownloadsPaused} disabled={changingDownloads}
+                        <input className="mt-1 accent-primary" type="checkbox" checked={setup.additionalModelsRequested === true && !setup.backgroundDownloadsPaused} disabled={changingDownloads}
                           onChange={(event) => {
                             setChangingDownloads(true);
                             void onBackgroundDownloads(event.target.checked).finally(() => setChangingDownloads(false));

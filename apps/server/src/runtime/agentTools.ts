@@ -64,37 +64,69 @@ export interface ToolCallDeltaChunk {
   };
 }
 
-/**
- * Accumulates OpenAI-style streamed `delta.tool_calls` fragments across SSE chunks.
- */
+class ToolCallParts {
+  id = "";
+  name = "";
+  readonly fragments: string[] = [];
+  private depth = 0;
+  private quoted = false;
+  private escaped = false;
+  complete = false;
+
+  append(item: ToolCallDeltaChunk): void {
+    // Some local endpoints send a fresh ID or repeat the entire name on each fragment.
+    if (item.id && !this.id) this.id = item.id;
+    const name = item.function?.name;
+    if (name) this.name = name.startsWith(this.name) ? name : this.name + name;
+    const args = item.function?.arguments;
+    if (!args) return;
+    this.fragments.push(args);
+    // Only a complete object can end a call. Count nested braces without interpreting
+    // source code or escaped quotes inside a string, even across fragment boundaries.
+    for (const char of args) {
+      if (this.escaped) this.escaped = false;
+      else if (this.quoted && char === "\\") this.escaped = true;
+      else if (char === '"') this.quoted = !this.quoted;
+      else if (!this.quoted && char === "{") this.depth++;
+      else if (!this.quoted && char === "}" && --this.depth === 0) this.complete = true;
+    }
+  }
+}
+
+/** Accumulate OpenAI deltas, including sequential calls that reuse a slot. */
 export class ToolCallAccumulator {
-  private readonly calls = new Map<number, { id: string; name: string; arguments: string }>();
+  private readonly slots = new Map<number, ToolCallParts[]>();
 
   push(deltas: readonly ToolCallDeltaChunk[] | undefined): void {
-    if (!deltas?.length) return;
-    for (const item of deltas) {
-      const idx = typeof item.index === "number" ? item.index : 0;
-      const entry = this.calls.get(idx) ?? {
-        id: item.id || `call_${randomUUID().slice(0, 12)}`,
-        name: "",
-        arguments: "",
-      };
-      if (item.id) entry.id = item.id;
-      if (item.function?.name) entry.name += item.function.name;
-      if (item.function?.arguments) entry.arguments += item.function.arguments;
-      this.calls.set(idx, entry);
+    for (const item of deltas ?? []) {
+      const index = typeof item.index === "number" ? item.index : 0;
+      const slot = this.slots.get(index) ?? [];
+      let entry = slot.at(-1);
+      const nextCall = entry?.complete && entry.name && (
+        (item.id && item.id !== entry.id) ||
+        (item.function?.name && item.function.name !== entry.name) ||
+        item.function?.arguments?.trimStart().startsWith("{")
+      );
+      if (!entry || nextCall) {
+        entry = new ToolCallParts();
+        slot.push(entry);
+        this.slots.set(index, slot);
+      }
+      entry.append(item);
     }
   }
 
   finish(): ToolCallRecord[] {
-    return [...this.calls.entries()]
+    const seen = new Set<string>();
+    return [...this.slots.entries()]
       .sort((a, b) => a[0] - b[0])
-      .map(([, entry]) => ({
-        id: entry.id,
-        name: entry.name.trim(),
-        arguments: entry.arguments.trim() || "{}",
-      }))
-      .filter((entry) => entry.name.length > 0);
+      .flatMap(([, slot]) => slot)
+      .filter(entry => entry.name.trim())
+      .map(entry => {
+        const id = entry.id && !seen.has(entry.id) ? entry.id : `call_${randomUUID().slice(0, 12)}`;
+        seen.add(id);
+        return { id, name: entry.name.trim(), arguments: entry.fragments.join("").trim() || "{}" };
+      });
   }
 }
 

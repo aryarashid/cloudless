@@ -90,7 +90,7 @@ describe("SetupView activation & recovery", () => {
     expect(html).toContain("Qwen 3.5 Swift");
     expect(html).toContain("Gemma 4 Everyday");
     expect(html).toContain("4.5 GB");
-    expect(html).toContain("Later");
+    expect(html).toContain("Optional");
   });
 
   it("shows live percentage during first-run engine preparation", () => {
@@ -146,7 +146,7 @@ describe("SetupView activation & recovery", () => {
     expect(onOpenModels).toHaveBeenCalledTimes(1);
   });
 
-  it("lets the first download finish while pausing additional models", async () => {
+  it("offers additional models only by opt-in", async () => {
     const onBackgroundDownloads = vi.fn(async () => {});
     const models = [
       makeModel({ id: "starter", role: "fast", status: "downloading", shortName: "Starter" }),
@@ -156,10 +156,10 @@ describe("SetupView activation & recovery", () => {
     const setup: SetupStatus = { ...BASE_SETUP, phase: "downloading_first", recommendedModelIds: models.map((m) => m.definition.id) };
     await act(async () => { root.render(createElement(SetupView, { setup, models, onRetry: () => {}, onOpenModels: () => {}, onBackgroundDownloads, dismissedModelIds: ["smart"] })); });
     const toggle = host.querySelector<HTMLInputElement>('input[type="checkbox"]');
-    expect(toggle?.checked).toBe(true);
+    expect(toggle?.checked).toBe(false);
     expect(host.textContent).toContain("Download 1 more model after chat opens (4.0 GB remaining)");
     await act(async () => { toggle!.click(); });
-    expect(onBackgroundDownloads).toHaveBeenCalledWith(false);
+    expect(onBackgroundDownloads).toHaveBeenCalledWith(true);
   });
 
   it("offers a way to stop or change the first download, which nothing else reaches before chat is ready", async () => {

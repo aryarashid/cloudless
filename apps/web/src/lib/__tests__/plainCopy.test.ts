@@ -287,6 +287,6 @@ it("announces the setup stage once, not every tick of the download", () => {
   expect(html).not.toContain('<div aria-live="polite">');
   const live = [...html.matchAll(/<(\w+)[^>]*aria-live="polite"[^>]*>([^<]*)</g)];
   expect(live.map((match) => [match[1], match[2]])).toEqual([
-    ["p", "Getting Fast ready first so you can start chatting right away"],
+    ["p", "Preparing Fast for your first chat"],
   ]);
 });

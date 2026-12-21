@@ -190,7 +190,7 @@ function setupDownload() {
       const isNewer = tag !== shared.releaseTag;
       for (const el of document.querySelectorAll("[data-release-tag]")) el.textContent = tag;
 
-      if (!target.jump) {
+      if (!target.jump && !target.store) {
         const primary = findAsset(assets, asset);
         const primaryUrl = safeDownloadUrl(primary?.browser_download_url);
         if (primaryUrl) {

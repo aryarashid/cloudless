@@ -1,0 +1,49 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+import { expect, test } from "vitest";
+import { CloudlessDatabase } from "../storage/database.js";
+
+test("offline collections persist, find paraphrases, compare distinct sources and forget deleted files", () => {
+  const dir = mkdtempSync(join(tmpdir(), "cloudless-library-"));
+  const path = join(dir, "chat.db");
+  let db = new CloudlessDatabase(path);
+  const collection = "Work";
+  try {
+    db.library({ action: "add", collection, name: "Travel.pdf", content: "[Page 1]\nBook trains in advance.\n\n[Page 2]\nEmployees receive twenty days of paid vacation." });
+    db.library({ action: "add", collection, name: "Contract.md", content: "Annual vacation lasts fifteen days." });
+    db.library({ action: "add", collection: "Other", name: "Private.md", content: "holiday entitlement" });
+    db.close();
+    db = new CloudlessDatabase(path);
+    const hits = db.library({ action: "search", collection, query: "holiday entitlement" }).hits;
+    expect(hits.map(h => h.name)).toContain("Travel.pdf");
+    expect(hits.find(h => h.name === "Travel.pdf")).toMatchObject({ page: 2, text: "Employees receive twenty days of paid vacation." });
+    expect(hits.some(h => h.name === "Private.md")).toBe(false);
+    const comparison = db.library({ action: "search", collection, query: "Compare vacation days" });
+    expect(new Set(comparison.hits.slice(0, 2).map(h => h.name)).size).toBe(2);
+    expect(db.library({ action: "search", collection, query: "zzyx99117" }).hits).toHaveLength(0);
+    expect(() => db.library({ action: "add", collection, name: "Travel.pdf", content: "Changed" })).toThrow(/already/);
+    const file = comparison.files.find(f => f.name === "Travel.pdf")!;
+    expect(db.library({ action: "remove", id: file.id }).files).toHaveLength(2);
+    expect(db.library({ action: "search", collection, query: "vacation" }).hits.every(h => h.name === "Contract.md")).toBe(true);
+    expect(() => db.library({ action: "remove" })).toThrow();
+  } finally {
+    db.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a collection rejects blank and oversized documents and preserves other saved copies", () => {
+  const db = new CloudlessDatabase(":memory:");
+  try {
+    const add = { action: "add", collection: "Books", name: "Notes" };
+    expect(() => db.library({ ...add, content: " " })).toThrow();
+    expect(() => db.library({ ...add, content: "x".repeat(250001) })).toThrow();
+    const { files } = db.library({ ...add, content: "Chapter one" });
+    db.library({ ...add, collection: "Projects", content: "Chapter two" });
+    const kept = db.library({ action: "remove", id: files[0]!.id });
+    expect(kept.files.map(f => f.collection)).toEqual(["Projects"]);
+  } finally {
+    db.close();
+  }
+});

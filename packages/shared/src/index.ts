@@ -397,6 +397,7 @@ export interface SetupStatus {
   readyForChat: boolean;
   backgroundDownloadsActive: boolean;
   backgroundDownloadsPaused?: boolean;
+  additionalModelsRequested?: boolean;
   activeModelId: string | null;
   loadingModelId: string | null;
   headline: string;
@@ -1172,6 +1173,8 @@ export interface AppSettings {
   theme: ThemePreference;
   defaultModelId: string | null;
   autoSetupCompleted: boolean;
+  /** Opted in to downloading more recommendations during the current setup. */
+  additionalModelsRequested?: boolean;
   dismissedModelIds?: string[];
   systemPrompt: string;
   localApiEnabled: boolean;
@@ -1389,3 +1392,18 @@ export function formatEta(seconds: number | null): string {
   const remMins = mins % 60;
   return `${hrs}h ${remMins}m left`;
 }
+
+/** Exact excerpts kept with the question, even after the library changes. */
+export interface LibraryHit {
+  name: string;
+  page: number | null;
+  passage: number;
+  text: string;
+}
+
+export interface LibraryResult {
+  files: { id: string; collection: string; name: string; passages: number }[];
+  hits: LibraryHit[];
+}
+
+export const LIBRARY_MIME = "text/x-cloudless-passage";

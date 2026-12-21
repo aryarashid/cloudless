@@ -1,3 +1,4 @@
+import { DocumentLibrary } from "./DocumentLibrary";
 import type { ChatAttachment, PendingSteer, QueuedFollowUp } from "@cloudless/shared";
 import {
   ArrowUpIcon,
@@ -1052,6 +1053,12 @@ export function Composer({
             <PaperclipIcon />
           </IconButton>
 
+          <DocumentLibrary key={conversationKey} draft={value} disabled={streaming || sending || attachments.length > 0 || filesInFlight > 0}
+            onUse={(query, files) => {
+              updateValue(query);
+              setImageChoice(false);
+              attach(draftKeyRef.current, files);
+            }} />
           {modelSelector}
 
           {imageAvailable && (

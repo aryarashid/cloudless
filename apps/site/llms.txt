@@ -23,6 +23,7 @@ On desktop, select a sent filename to inspect and copy the attached text. A CSV 
 - [macOS Intel (.dmg, 136 MB)](https://github.com/aryarashid/cloudless/releases/download/v2.7.21/Cloudless-2.7.21-mac-x64.dmg): macOS 13.3 or later, signed and notarized (no automatic image-generation engine download)
 - [Windows 64-bit (.exe, 129 MB)](https://github.com/aryarashid/cloudless/releases/download/v2.7.21/Cloudless-2.7.21-win-x64.exe): Windows 10 or 11 (64-bit), not code-signed yet
 - [Linux x86_64 (.AppImage, 136 MB)](https://github.com/aryarashid/cloudless/releases/download/v2.7.21/Cloudless-2.7.21-linux-x86_64.AppImage): Linux x86_64, checksum verified
+- [Android on Google Play](https://play.google.com/store/apps/details?id=ai.cloudless.android)
 - [Android ARM64 (.apk, 96 MB)](https://github.com/aryarashid/cloudless/releases/download/v2.7.21/Cloudless-2.7.21-android-arm64.apk): Android 10 or later, 4 GB RAM or more, release-signed (smaller phone app for local chat, charts, optional web search, and Pocket Studio on-device pictures; v2.7.21 is available now via direct APK download here)
 - [iPhone and iPad (App Store)](https://apps.apple.com/app/id6840865350?pt=127784283&ct=site-llms-downloads&mt=8): iOS 17 or later, free (v1.0.3 live on the App Store, with Apple Image Playground on-device pictures on Apple Intelligence devices on iOS 18.4+)
 - Homebrew (macOS): `brew install --cask rubix-labs-hq/tap/cloudless` installs the same signed and notarized .dmg
@@ -50,7 +51,7 @@ On desktop, select a sent filename to inspect and copy the attached text. A CSV 
 - **Custom desktop picture models.** Add supported GGUF variants for Qwen Image 2.1 Turbo, Qwen Image 2512, Z-Image Turbo, FLUX.2 Klein 4B, and ERNIE Image Turbo, or complete Stable Diffusion 1.x and SDXL base safetensors checkpoints. Settings > Models > Add your own model shows which parts are already available and asks before downloading the missing ones. Select the result under Pictures.
 - **Photo vision, file attachments, and local voice dictation:** Reads attached photos and screenshots with 19 vision-capable catalog models, extracts text from PDF, Word, and Excel files (up to 10 MB each), reads scanned English PDFs offline on request (up to 25 pages with page labels) and plain text or code files (up to 250 KB), and transcribes voice locally with a Whisper engine (`whisper.cpp`) built into the desktop apps, with nothing to install. The first use downloads a small voice model once.
 - **Optional local memory and chat search:** Stores personal preferences, work notes, and full-text chat history locally in `~/.cloudless` (`%USERPROFILE%\.cloudless` on Windows) with per-save Undo and optional idle learning from finished tasks. Does not sync across devices.
-- **Optional OpenAI-compatible Local API.** Off by default; enable in `Settings > This computer > Advanced` on local loopback for `GET /v1/models` and `POST /v1/chat/completions` (text-only, no API key).
+- **Optional OpenAI-compatible Local API.** Off by default; enable in `Settings > This computer > Advanced` on local loopback for `GET /v1/models` and `POST /v1/chat/completions` (no API key).
 
 ## Common Questions
 

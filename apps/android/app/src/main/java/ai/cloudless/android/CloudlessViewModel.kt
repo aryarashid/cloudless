@@ -55,6 +55,9 @@ data class CloudlessUiState(
     val activeConversationId: String? = null,
     val searchQuery: String = "",
     val composerText: String = "",
+    val document: LocalDocument? = null,
+    val listening: Boolean = false,
+    val readingId: String? = null,
     val modelSelection: ModelSelection = ModelSelection.Auto,
     val installedModelIds: Set<String> = emptySet(),
     val activeDownloads: Map<String, ModelDownloadProgress> = emptyMap(),
@@ -78,6 +81,11 @@ data class CloudlessUiState(
 ) {
     val activeConversation: Conversation?
         get() = conversations.firstOrNull { it.id == activeConversationId }
+
+    val localDocumentChat: Boolean
+        get() = document != null || activeConversation?.messages.orEmpty().any {
+            it.role == MessageRole.USER && it.content.isLocalDocument()
+        }
 
     val filteredConversations: List<Conversation>
         get() {
@@ -161,7 +169,29 @@ class CloudlessViewModel(application: Application) : AndroidViewModel(applicatio
         state = _state.asStateFlow()
     }
 
+    private val speech by lazy { LocalSpeech(getApplication(), ::reportError) }
+
+    fun reportError(message: String) { _state.update { it.copy(activeError = message) } }
+    fun stopSpeech() = speech.stop()
+
+    fun dictate() {
+        stopSpeech()
+        _state.update { it.copy(listening = true, activeError = null) }
+        speech.listen({ text ->
+            setComposerText(listOf(_state.value.composerText, text).filter { it.isNotBlank() }.joinToString(" "))
+        }, { _state.update { it.copy(listening = false) } })
+    }
+
+    fun readReply(message: ChatMessage) {
+        stopSpeech()
+        _state.update { it.copy(readingId = message.id, activeError = null) }
+        speech.read(message.content) { _state.update { it.copy(readingId = null) } }
+    }
+
+    fun attach(document: LocalDocument?) { _state.update { it.copy(document = document) } }
+
     override fun onCleared() {
+        stopSpeech()
         super.onCleared()
         activeGenerationId = null
         generationJob?.cancel()
@@ -236,6 +266,7 @@ class CloudlessViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun setShowSettings(show: Boolean) {
+        if (show) stopSpeech()
         _state.update { it.copy(showSettings = show) }
     }
 
@@ -244,6 +275,8 @@ class CloudlessViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun newChat() {
+        stopSpeech()
+        attach(null)
         drafts.save(_state.value.activeConversationId, _state.value.composerText)
         stopGeneration()
         _state.update {
@@ -256,6 +289,8 @@ class CloudlessViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun selectConversation(id: String) {
+        stopSpeech()
+        attach(null)
         drafts.save(_state.value.activeConversationId, _state.value.composerText)
         stopGeneration()
         _state.update {
@@ -278,7 +313,7 @@ class CloudlessViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun deleteConversation(id: String) {
         val deletingActive = _state.value.activeConversationId == id
-        if (deletingActive) stopGeneration()
+        if (deletingActive) { stopSpeech(); attach(null); stopGeneration() }
         drafts.clear(id)
         val removed = _state.value.conversations.firstOrNull { it.id == id }
         val updated = _state.value.conversations.filterNot { it.id == id }
@@ -406,7 +441,7 @@ class CloudlessViewModel(application: Application) : AndroidViewModel(applicatio
         val conv = cur.activeConversation ?: return
         val lastUser = conv.messages.lastOrNull { it.role == MessageRole.USER } ?: return
         // Check readiness BEFORE removing or persisting the previous turn. A picture needs no chat model.
-        if (!cur.isReadyToChat && !ImageIntentDetector.detect(lastUser.content).isImageRequest) {
+        if (!cur.isReadyToChat && (lastUser.content.isLocalDocument() || !ImageIntentDetector.detect(lastUser.content).isImageRequest)) {
             _state.update { it.copy(showSettings = true) }
             return
         }
@@ -422,10 +457,13 @@ class CloudlessViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun sendPrompt(overrideText: String? = null, searchOnce: String? = null) {
         val cur = _state.value
-        val text = (overrideText ?: cur.composerText).trim()
+        val question = (overrideText ?: cur.composerText).trim()
+        val document = if (overrideText == null) cur.document else null
+        val text = document?.message(question.ifBlank { "Summarize this excerpt." }) ?: question
         if (text.isEmpty() || cur.isGenerating) return
-        val picture = ImageIntentDetector.detect(text)
-        if (picture.isImageRequest && searchOnce == null) {
+        stopSpeech()
+        val picture = ImageIntentDetector.detect(question)
+        if (!text.isLocalDocument() && picture.isImageRequest && searchOnce == null) {
             sendPictureRequest(text, picture.imagePrompt, overrideText)
             return
         }
@@ -438,8 +476,13 @@ class CloudlessViewModel(application: Application) : AndroidViewModel(applicatio
         val existing = cur.activeConversation
         val convId = existing?.id ?: UUID.randomUUID().toString()
         val previousUserPrompt = WebSearchIntent.lastTopic(existing?.messages.orEmpty().filter { it.role == MessageRole.USER }.map { it.content })
-        val webQuery = searchOnce ?: if (cur.settings.webSearchEnabled) WebSearchIntent.query(text, previousUserPrompt) else null
-        val decision = PromptRouter.classify(text)
+        val webQuery = when {
+            cur.localDocumentChat || text.isLocalDocument() -> null
+            searchOnce != null -> searchOnce
+            cur.settings.webSearchEnabled -> WebSearchIntent.query(text, previousUserPrompt)
+            else -> null
+        }
+        val decision = PromptRouter.classify(if (text.isLocalDocument()) "Summarize the document" else text)
         val chosen = resolveModel(decision, cur) ?: run {
             _state.update { it.copy(showSettings = true) }
             return
@@ -457,10 +500,11 @@ class CloudlessViewModel(application: Application) : AndroidViewModel(applicatio
             createdAtMs = now
         )
 
+        val newTitle = ChatStore.makeTitle(if (text.isLocalDocument()) text.documentLabel() else text)
         val nextConvs = if (existing != null) {
             cur.conversations.map { c ->
                 if (c.id == convId) {
-                    val title = if (c.messages.isEmpty()) ChatStore.makeTitle(text) else c.title
+                    val title = if (c.messages.isEmpty()) newTitle else c.title
                     c.copy(title = title, messages = c.messages + userMsg + assistantMsg, updatedAtMs = now)
                 } else c
             }
@@ -468,7 +512,7 @@ class CloudlessViewModel(application: Application) : AndroidViewModel(applicatio
             listOf(
                 Conversation(
                     id = convId,
-                    title = ChatStore.makeTitle(text),
+                    title = newTitle,
                     messages = listOf(userMsg, assistantMsg),
                     createdAtMs = now,
                     updatedAtMs = now
@@ -487,6 +531,7 @@ class CloudlessViewModel(application: Application) : AndroidViewModel(applicatio
                 conversations = nextConvs,
                 activeConversationId = convId,
                 composerText = composerText,
+                document = if (overrideText == null) null else it.document,
                 isGenerating = true,
                 searchingMessageId = if (webQuery != null) assistantId else null,
                 activeError = null

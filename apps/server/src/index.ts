@@ -206,8 +206,13 @@ async function main(): Promise<void> {
           : { ...status, phase: "idle", readyForChat, headline: "Download a model to start", detail: "" };
       }
     }(hardware, modelManager, runtime, () => {
-      if (!stopping) db.updateSettings({ autoSetupCompleted: true });
-    }, () => new Set(db.getSettings().dismissedModelIds ?? []), runtimeScheduler);
+      if (!stopping) db.updateSettings({ autoSetupCompleted: true, additionalModelsRequested: false });
+    }, () => new Set(db.getSettings().dismissedModelIds ?? []), runtimeScheduler, {
+      requested: initialSettings.additionalModelsRequested === true && !initialSettings.autoSetupCompleted,
+      save: (requested) => {
+        if (!stopping) db.updateSettings({ additionalModelsRequested: requested, autoSetupCompleted: false });
+      },
+    });
     // Pausing background downloads also holds back a bigger speech model.
     const setupForSpeech = setup;
     speechRuntime.setDownloadsPaused(() => setupForSpeech.getStatus().backgroundDownloadsPaused === true);

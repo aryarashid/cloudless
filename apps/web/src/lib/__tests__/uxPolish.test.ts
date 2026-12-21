@@ -233,6 +233,18 @@ describe("where a request to fix a preview goes", () => {
     });
   };
 
+  it("skips rebuilding settled rows while only the next token changes", async () => {
+    const { props } = chat(live, vi.fn());
+    const map = vi.spyOn(props.session.messages, "map");
+    await render(createElement(ChatView, props));
+    expect(map).toHaveBeenCalled();
+    map.mockClear();
+    const session = { ...props.session, stream: { ...live, content: "Another token" } };
+    await render(createElement(ChatView, { ...props, session, onRegenerate: vi.fn() }));
+    expect(container.textContent).toContain("Another token");
+    expect(map).not.toHaveBeenCalled();
+  });
+
   it("is sent as an ordinary message when no reply is being written", async () => {
     const onSend = vi.fn();
     await render(chat(null, onSend));
@@ -269,6 +281,28 @@ describe("where a request to fix a preview goes", () => {
 
 describe("streaming long replies", () => {
   const visual = "```html\n<!doctype html>\n<html><body><canvas id='c'></canvas><h1>Soup</h1></body></html>\n```";
+
+  it.each([
+    "1. First\n\n   continuation\n\n2. Second",
+    "Lead.\n\n- A\n\n- B",
+    "See [source][x].\n\n[x]: https://example.com",
+    "A note[^1].\n\n[^1]: Details.",
+    "    one\n\n    two",
+  ])("preserves the settled structure of %s while streaming", async (content) => {
+    await render(createElement(MarkdownRenderer, { content, streaming: true }));
+    const streamed = container.firstElementChild?.innerHTML;
+    await render(createElement(MarkdownRenderer, { content }));
+    expect(streamed).toBe(container.firstElementChild?.innerHTML);
+  });
+
+  it("resolves a late reference and drops previously settled blocks after a reset", async () => {
+    const before = "See [source][x].\n\nMore";
+    await render(createElement(MarkdownRenderer, { content: before, streaming: true }));
+    await render(createElement(MarkdownRenderer, { content: before + "\n\n[x]: https://example.com", streaming: true }));
+    expect(container.querySelector("a")?.textContent).toBe("source");
+    await render(createElement(MarkdownRenderer, { content: "New.\n\nTail", streaming: true }));
+    expect(container.textContent).toBe("New.Tail");
+  });
 
   it("keeps a finished preview in place while later words arrive", async () => {
     const before = `Intro.\n\n${visual}`;
@@ -434,4 +468,18 @@ describe("plain copy", () => {
     expect(text).not.toMatch(JARGON);
     expect(text).not.toContain(LONG_DASH);
   });
+});
+
+it("opens exact document citations, leaves unknown references and code alone", async () => {
+  const { MessageBubble } = await import("../../components/chat/MessageBubble");
+  const { passageFiles } = await import("../../components/chat/DocumentLibrary");
+  const previousFiles = passageFiles([{ name: "Terms.pdf", text: "Renew each April.", page: 6, passage: 8 }]);
+  const message = { id: "answer", role: "assistant", content: "Renew in April [1]. Missing [2]. Code `[1]`." } as ChatMessage;
+  await render(createElement(MessageBubble, { message, previousFiles }));
+  const inline = container.querySelector<HTMLButtonElement>("p button");
+  expect(inline?.textContent).toBe("[1]");
+  expect(container.querySelectorAll("p button")).toHaveLength(1);
+  expect(inline?.getAttribute("aria-label")).toContain("Terms.pdf · p. 6, passage 8");
+  await act(async () => { inline!.click(); });
+  expect(document.querySelector('[aria-label="Attachment text"]')?.textContent).toBe("Renew each April.");
 });

@@ -38,6 +38,8 @@ targets:
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         ITSAppUsesNonExemptEncryption: false
         LSApplicationCategoryType: public.app-category.productivity
+        NSMicrophoneUsageDescription: Cloudless uses the microphone only when you choose to dictate a message on this device.
+        NSSpeechRecognitionUsageDescription: Cloudless transcribes your dictation on this device so you can edit your message before sending.
         NSPhotoLibraryAddUsageDescription: Cloudless saves the pictures you make to your photo library when you choose Save Image.
         NSHumanReadableCopyright: "Copyright © 2026 Arya Rashid"
         UILaunchScreen: {}

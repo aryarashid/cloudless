@@ -26,8 +26,12 @@
 	<string>public.app-category.productivity</string>
 	<key>NSHumanReadableCopyright</key>
 	<string>Copyright © 2026 Arya Rashid</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Cloudless uses the microphone only when you choose to dictate a message on this device.</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>
 	<string>Cloudless saves the pictures you make to your photo library when you choose Save Image.</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>Cloudless transcribes your dictation on this device so you can edit your message before sending.</string>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>

@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 // Run after building @cloudless/shared and @cloudless/server.
+// --first-reply measures a clean server launch through automatic setup and a saved reply.
 // --live-model downloads the recommended Fast GGUF into the temporary install.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
@@ -12,8 +13,9 @@ import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
 const args = process.argv.slice(2);
-assert(args.length <= 1 && args.every(arg => ["--live-model", "--live-documents"].includes(arg)),
-  "Usage: node scripts/smoke-test-e2e.mjs [--live-model | --live-documents]");
+assert(args.length <= 1 && args.every(arg => ["--live-model", "--live-documents", "--first-reply"].includes(arg)),
+  "Usage: node scripts/smoke-test-e2e.mjs [--live-model | --live-documents | --first-reply]");
+const firstReply = args.includes("--first-reply");
 const documents = args.includes("--live-documents");
 const live = args.length > 0;
 const token = randomUUID();
@@ -91,6 +93,33 @@ async function exercise(base, dataDir, signal) {
   console.log("Passed health, hardware, setup, model catalog and conversation checks.");
   if (!live) return;
 
+  if (firstReply) {
+    const expires = Date.now() + 15 * 60_000;
+    for (;;) {
+      const setup = await json("/api/setup/status");
+      if (setup.phase === "error") throw new Error(setup.detail);
+      if (setup.phase === "ready" && setup.readyForChat) break;
+      assert(Date.now() < expires, "Timed out waiting for automatic setup");
+      await delay(250, undefined, { signal });
+    }
+    const readyMs = performance.now() - launch;
+    const started = performance.now();
+    const response = await request(route + "/messages", {
+      modelId: model.id, enableThinking: false, content: "Give me one tip for writing clearer emails.",
+    }, 5 * 60_000);
+    const { finalMessage, firstContentMs } = await readAnswer(response, started);
+    assert.deepEqual((await json(route)).messages.at(-1), finalMessage);
+    const savedMs = performance.now() - launch;
+    const after = await json("/api/models");
+    assert.deepEqual(after.filter(m => ["installed", "downloading", "queued", "verifying"].includes(m.status))
+      .map(m => m.definition.id), [model.id], "Expected only the starter model");
+    console.log(JSON.stringify({ cpu: system.hardware.cpuModel, memoryGB: system.hardware.totalMemoryGB,
+      model: model.id, bytes: model.sizeBytes, runtime: (await json("/api/system")).runtime.source,
+      launchToReadyMs: Math.round(readyMs), launchToFirstTextMs: Math.round(started - launch + firstContentMs),
+      launchToSavedReplyMs: Math.round(savedMs) }));
+    return;
+  }
+
   console.log(`Installing ${model.displayName} in the isolated data directory for live inference.`);
   const downloadTimeout = 10 * 60_000;
   await json(`/api/models/${encodeURIComponent(model.id)}/download`, {}, downloadTimeout);
@@ -108,6 +137,28 @@ async function exercise(base, dataDir, signal) {
     // Compare a plain chat and a project with the same document. No network after the model download.
     await request("/api/settings", { webAccessEnabled: false, temperature: 0, memoryEnabled: false,
       connectionsEnabled: false, foundWorkflowsEnabled: false }, 15_000, "PATCH");
+    const collection = "Plans";
+    for (const [name, content] of [
+      ["Oak.txt", "Oak requires 24 hours notice for cancellation."],
+      ["Maple.txt", "Maple requires 48 hours notice for cancellation."],
+    ]) await json("/api/library", { action: "add", collection, name, content });
+    const query = "Compare the cancellation terms for Oak and Maple.";
+    const { hits } = await json("/api/library", { action: "search", collection, query });
+    assert.equal(new Set(hits.map(hit => hit.name)).size, 2);
+    const comparison = await json("/api/conversations", { modelId: model.id });
+    const comparisonRoute = "/api/conversations/" + comparison.id;
+    const started = performance.now();
+    const result = await request(comparisonRoute + "/messages", {
+      modelId: model.id, content: query, enableThinking: false,
+      attachments: hits.map(({ name, text }, i) => ({
+        name: `[${i + 1}] ${name} · passage 1`, content: text, kind: "document", mimeType: "text/x-cloudless-passage",
+      })),
+    }, 5 * 60_000);
+    const { finalMessage } = await readAnswer(result, started);
+    console.log("Offline comparison", finalMessage.content);
+    assert.match(finalMessage.content, /24/);
+    assert.match(finalMessage.content, /48/);
+    assert.deepEqual((await json(comparisonRoute)).messages.at(-1), finalMessage);
     const project = join(dataDir, "hike");
     const meeting = "Meet at Cedar Bridge at 8:15 a.m. on Sunday.";
     const text = ["Trail notes", meeting, "Bring two litres of water per person.",
@@ -164,10 +215,11 @@ const runtimePath = process.env.CLOUDLESS_LLAMA_SERVER_PATH ||
 
 const dataDir = await mkdtemp(join(tmpdir(), "cloudless-smoke-"));
 const posix = process.platform !== "win32";
+const launch = performance.now();
 const child = spawn(process.execPath, [bundle], {
   env: {
     ...process.env, ...(runtimePath ? { CLOUDLESS_LLAMA_SERVER_PATH: runtimePath } : {}), CLOUDLESS_DATA_DIR: dataDir, CLOUDLESS_PORT: "0",
-    CLOUDLESS_DISABLE_AUTO_SETUP: "1", CLOUDLESS_PARENT_PIPE: "1", CLOUDLESS_API_TOKEN: token,
+    CLOUDLESS_DISABLE_AUTO_SETUP: firstReply ? "0" : "1", CLOUDLESS_PARENT_PIPE: "1", CLOUDLESS_API_TOKEN: token,
     ...(documents ? { CLOUDLESS_DISABLE_AUTO_MLX: "1", CLOUDLESS_CONNECTIONS_HOME: join(dataDir, "connections") } : {}),
   },
   detached: posix, stdio: ["pipe", "pipe", "inherit"],

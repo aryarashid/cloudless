@@ -1857,7 +1857,7 @@ export function ComputerTab({
               <span className="min-w-0 flex-1">
                 <span className="block text-foreground text-sm">Local API</span>
                 <span className="block text-pretty text-muted-foreground text-xs leading-relaxed">
-                  Lets other apps on this computer use your models. Nothing is shared outside it.
+                  Local apps can send text, tool requests and images to compatible models. The calling app runs its own tools.
                 </span>
               </span>
               <Switch

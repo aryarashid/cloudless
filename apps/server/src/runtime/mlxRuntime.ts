@@ -1214,6 +1214,7 @@ export class MlxRuntime extends EventEmitter {
           top_k: (server.sampling ?? MLX_LM_SAMPLING).topK,
           max_tokens: options.maxTokens ?? this.windowFor(options.modelId, options.contextLength),
           ...(options.tools?.length ? { tools: options.tools, tool_choice: options.toolChoice ?? "auto" } : {}),
+          ...(options.tools?.length && options.parallelToolCalls !== undefined ? { parallel_tool_calls: options.parallelToolCalls } : {}),
           ...thinkingFields(server, options),
         }),
       });

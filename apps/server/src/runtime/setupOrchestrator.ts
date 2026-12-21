@@ -17,7 +17,7 @@ const PAUSED_DETAIL = "Background downloads are paused. Resume them any time.";
  *   1. make sure llama-server exists (download it if needed)
  *   2. if no model is installed, download the Fast model first
  *   3. load it and open chat
- *   4. quietly download the rest of the recommended trio (pausable)
+ *   4. download the remaining recommendations only by request
  *
  * Models the user cancelled or removed (`getDismissedModelIds`) are never
  * downloaded again by setup, on this launch or any later one. Setup only
@@ -50,6 +50,7 @@ export class SetupOrchestrator extends EventEmitter implements ISetupOrchestrato
      * a chat or image job is using.
      */
     private readonly runExclusive: <T>(run: () => Promise<T>) => Promise<T> = (run) => run(),
+    private readonly optionalDownloads?: { requested: boolean; save(requested: boolean): void },
   ) {
     super();
     const info = runtime.getRuntimeInfo();
@@ -64,6 +65,7 @@ export class SetupOrchestrator extends EventEmitter implements ISetupOrchestrato
       readyForChat: false,
       backgroundDownloadsActive: false,
       backgroundDownloadsPaused: false,
+      additionalModelsRequested: optionalDownloads?.requested === true,
       activeModelId: runtime.getActiveModelId(),
       loadingModelId: runtime.getLoadingModelId(),
       headline: "Getting things ready",
@@ -113,6 +115,12 @@ export class SetupOrchestrator extends EventEmitter implements ISetupOrchestrato
    * The first-model download during setup is not affected.
    */
   pauseBackgroundDownloads(): void {
+    if (this.status.phase === "downloading_first") {
+      // Deselecting optional models during setup is not a global download pause.
+      this.optionalDownloads?.save(false);
+      this.update({ additionalModelsRequested: false });
+      return;
+    }
     if (!this.backgroundPaused) {
       this.backgroundPaused = true;
       this.pauseGeneration += 1;
@@ -128,16 +136,18 @@ export class SetupOrchestrator extends EventEmitter implements ISetupOrchestrato
 
   /** Resumes the remaining recommended models, continuing any `.part` from its last byte. */
   resumeBackgroundDownloads(): void {
+    this.optionalDownloads?.save(true);
+    this.completionNotified = false;
     const wasPaused = this.backgroundPaused;
     this.backgroundPaused = false;
-    this.update({ backgroundDownloadsPaused: false });
+    this.update({ backgroundDownloadsPaused: false, additionalModelsRequested: true });
     if (this.status.phase === "ready" && this.status.detail === PAUSED_DETAIL) {
       this.update({ detail: READY_DETAIL });
     }
     // Before chat is ready, run() starts the pass itself once it gets there.
     // Without a prior pause (say after a relaunch) this still picks up any
     // unfinished recommended models; the pass is single-flight.
-    if (this.status.phase === "ready" && (wasPaused || this.completedOnce)) {
+    if (this.status.phase === "ready" && (wasPaused || this.completedOnce || !this.running)) {
       void this.startBackgroundPass();
     }
   }
@@ -241,9 +251,8 @@ export class SetupOrchestrator extends EventEmitter implements ISetupOrchestrato
     // now, so a refresh or relaunch never runs it again.
     if (this.pendingRecommended().length === 0) this.notifyComplete();
 
-    // 4. The rest of the trio, quietly. A pause ends this pass (so a later
-    // force retry is never stuck behind it); resume starts a fresh one.
-    await this.startBackgroundPass();
+    // A normal install stops here. The remaining models stay available in Settings.
+    if (this.status.additionalModelsRequested) await this.startBackgroundPass();
 
     this.completedOnce = true;
     // A paused pass is not "complete": the pause lasts this session only, so
@@ -270,6 +279,7 @@ export class SetupOrchestrator extends EventEmitter implements ISetupOrchestrato
   private notifyComplete(): void {
     if (this.completionNotified) return;
     this.completionNotified = true;
+    if (this.status.additionalModelsRequested) this.update({ additionalModelsRequested: false });
     try {
       this.onAutoSetupComplete?.();
     } catch {

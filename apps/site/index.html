@@ -215,7 +215,7 @@
       // The hero note under the button says what happens after the click. Windows installers are unsigned and Linux AppImages
       // need marking as executable, so those two carry the step that would otherwise stop the install (see the FAQ).
       var targets = {
-        android: { label: "Download for Android", asset: "android", detail: "Android 10+ (ARM64)", tail: "First chat model: about 508 MiB or 1.19 GiB. Download it once, then chat offline." },
+        android: { label: "Get it on Google Play", store: "https://play.google.com/store/apps/details?id=ai.cloudless.android", note: "Android 10 or later on ARM64. Download a model once, then chat offline.", detail: "Android 10+ (ARM64)", tail: "First chat model: about 508 MiB or 1.19 GiB. Download it once, then chat offline." },
         ios: { label: "Get it on the App Store", jump: true, detail: "iPhone & iPad, iOS 17 or later", note: "Free on the App Store (v1.0.3). First chat model: about 508 MiB or 1.19 GiB. Download it once, then chat offline." },
         mobile: { label: "Download " + releaseTag, jump: true, detail: "Mac, Windows, Linux, and Android" },
         mac: { label: "Download for Apple Silicon", asset: "mac-arm64", detail: "Apple Silicon (macOS 13.3+)", trust: "Signed and checked by Apple." },
@@ -263,10 +263,10 @@
             if (label) label.textContent = target.label;
             button.href = direct.url;
             if (icon) icon.setAttribute("href", "#i-download");
-          } else if (root.dataset.target === "ios") {
+          } else if (target.store || root.dataset.target === "ios") {
             // A store listing (the iOS app on the App Store) instead of a GitHub download.
             if (label) label.textContent = target.label;
-            button.href = button.getAttribute("data-ios-href");
+            button.href = target.store || button.getAttribute("data-ios-href");
             if (icon) icon.setAttribute("href", "#i-arrow");
           } else if (target.jump && band) {
             if (label) label.textContent = "All releases on GitHub";
@@ -596,7 +596,7 @@
       <canvas class="night-sky" data-dither aria-hidden="true"></canvas>
       <header class="sec-head">
         <h2 id="models-title" class="two-tone" data-reveal><span>It picks the right AI for your computer.</span> <span>You never have to.</span></h2>
-        <p class="sec-lead" data-reveal style="--d:.12s">Bigger computers can run smarter AI. Cloudless checks yours and sets up three open models: Fast for quick replies, Balanced for everyday writing, and Smart for hard problems.</p>
+        <p class="sec-lead" data-reveal style="--d:.12s">Bigger computers can run smarter AI. Cloudless checks yours and recommends three open models. Choose Fast for quick replies, Balanced for everyday writing, and Smart for hard problems.</p>
       </header>
       <div class="rig" data-rig>
         <svg class="rig-wires" viewBox="0 0 1000 360" preserveAspectRatio="none" aria-hidden="true">
@@ -620,7 +620,7 @@
         <p class="sr-only" id="pick-status" aria-live="polite"></p>
         <div class="table-scroll table-scroll--tiers" tabindex="0" role="region" aria-labelledby="tiers-caption">
           <table class="tiers" id="tiers-table">
-            <caption id="tiers-caption">The three models v2.7.21 sets up, by memory</caption>
+            <caption id="tiers-caption">Model recommendations by memory in v2.7.21</caption>
             <thead>
               <tr><th scope="col">Memory</th><th scope="col">Fast</th><th scope="col">Balanced</th><th scope="col">Smart</th><th scope="col" class="num">Download</th></tr>
             </thead>
@@ -632,7 +632,7 @@
             </tbody>
           </table>
         </div>
-        <p class="rig-note">What v2.7.21 sets up on an Apple silicon Mac with plenty of free disk space. Other computers, or less free space, can get a different set. Not sure how much memory yours has? It is on your computer's About screen.</p>
+        <p class="rig-note">The download column totals all three recommendations on an Apple silicon Mac with plenty of free disk space. Other computers, or less free space, can get a different set. Not sure how much memory yours has? It is on your computer's About screen.</p>
       </div>
       <div class="drift" aria-hidden="true">
         <div class="drift-row" data-drift="Qwen 3.5 Mini|Qwen 3.5 Swift|Microsoft Phi-4 Mini|Gemma 4 Light|MiniCPM5 2B|Qwen 3.5 Everyday|Spark X2.6 4B|Gemma 4 Everyday|DeepSeek R1 8B|Ornith 1.0 9B|Xiaomi MiMo 2.6 9B|Qwen 3.5 Plus|Nemotron 3.5 Bolt|Gemma 4 12B|Ternary Bonsai 2.5 27B|Mellum 2.1 Thinking|Nous Hermes 4 14B|Microsoft Phi-4 Reasoning+|MiniCPM5 15B A2.5B"></div>
@@ -681,7 +681,7 @@
             </div>
           </div>
           <h3><span class="n" aria-hidden="true">3</span>Start a chat</h3>
-          <p>On a computer, first launch downloads a few gigabytes, then the chat opens. The rest arrive in the background. On phones, tap Download on the model it suggests.</p>
+          <p>On a computer, setup downloads the engine and one model before chat opens. More models are available in Settings. On phones, tap Download on the model it suggests.</p>
         </li>
       </ol>
 
@@ -816,9 +816,9 @@
               </tr>
               <tr id="android-download">
                 <th scope="row">Android <span class="arch">ARM64</span></th>
-                <td class="req">Android 10 or later, 4 GB+ memory (6 GB+ for Pocket Studio pictures). Download the signed <span data-release-tag>v2.7.21</span> APK directly.</td>
+                <td class="req">Android 10 or later, 4 GB+ memory (6 GB+ for Pocket Studio pictures). Or download the signed <span data-release-tag>v2.7.21</span> APK below.</td>
                 <td class="sign"><svg class="sign-dot sign-dot--yes" width="10" height="10" aria-hidden="true"><use href="#i-signed"/></svg>Signed</td>
-                <td class="file"><a class="dl platform-link" data-platform="android" href="https://github.com/aryarashid/cloudless/releases/download/v2.7.21/Cloudless-2.7.21-android-arm64.apk"><svg class="ic" aria-hidden="true"><use href="#i-download"/></svg><span class="dl-label">Download .apk (96 MB)</span><span class="sr-only"> for Android</span></a></td>
+                <td class="file"><a class="dl" href="https://play.google.com/store/apps/details?id=ai.cloudless.android">Get it on Google Play</a><br><a class="dl platform-link" data-platform="android" href="https://github.com/aryarashid/cloudless/releases/download/v2.7.21/Cloudless-2.7.21-android-arm64.apk"><svg class="ic" aria-hidden="true"><use href="#i-download"/></svg><span class="dl-label">Download .apk (96 MB)</span><span class="sr-only"> for Android</span></a></td>
               </tr>
               <tr id="ios-download">
                 <th scope="row">iPhone &amp; iPad</th>
@@ -959,7 +959,7 @@
           </details>
           <details class="more">
             <summary><span>How Auto picks and runs models</span></summary>
-            <p class="more-intro">On first launch Cloudless reads your memory, GPU memory, and free disk space, ranks all 38 models in the v2.7.21 catalog, and sets up up to three: Fast, Balanced, and Smart. It sets up the engine and warms up one model before the chat opens, and the others download in the background. The table in the models section shows what v2.7.21 picks on an Apple silicon Mac with plenty of free disk space and the Automatic storage limit, with download sizes rounded to GB. Other computers, or less free space, can get a different set. If the top set won't fit your storage limit, Cloudless steps down to smaller models, then two, then one. With enough disk space, 4 GB of memory gets one model and 6 GB gets three small ones. On a fresh setup under Automatic, the 24 GB set above needs about 55 GiB free and the 48 GB set about 86 GiB. With 64 GB of memory and about 160 GiB free, Smart becomes Qwen 4 35B A3B. Every new GGUF download is pinned to a <span class="nowrap">40-character</span> Hugging Face revision and checked against its <span class="nowrap">SHA-256</span> hash. Apple MLX weights are pinned to fixed <span class="nowrap">40-character</span> commits too.</p>
+            <p class="more-intro">On first launch Cloudless reads your memory, GPU memory, and free disk space, ranks all 38 models in the v2.7.21 catalog, and recommends up to three models for Fast, Balanced, and Smart. It sets up the engine and warms up one model before chat opens. The table in the models section shows what v2.7.21 picks on an Apple silicon Mac with plenty of free disk space and the Automatic storage limit, with download sizes rounded to GB. Other computers, or less free space, can get a different set. If the top set won't fit your storage limit, Cloudless steps down to smaller models, then two, then one. With enough disk space, 4 GB of memory gets one model and 6 GB gets three small ones. On a fresh setup under Automatic, the 24 GB set above needs about 55 GiB free and the 48 GB set about 86 GiB. With 64 GB of memory and about 160 GiB free, Smart becomes Qwen 4 35B A3B. Every new GGUF download is pinned to a <span class="nowrap">40-character</span> Hugging Face revision and checked against its <span class="nowrap">SHA-256</span> hash. Apple MLX weights are pinned to fixed <span class="nowrap">40-character</span> commits too.</p>
             <p class="more-intro">Auto picks an installed model by rules, with no separate routing call. It leans on Fast for plain chat without a linked folder, can stay on the previous model for a simple follow-up, or move to another installed model that suits the request. Pick a model yourself to override Auto; if it is later removed, Cloudless goes back to Auto. On Apple silicon, compatible models can run on MLX when it is available, and pressing Stop during an MLX model switch clears the loading state right away. Everything else runs on llama.cpp. On Metal, CUDA, and the CPU, llama.cpp drafts ahead from text already in the chat and checks the draft in one pass. A reply that repeats long stretches word for word, such as a revised page, comes out several times faster on a GPU and about twice as fast on the CPU.</p>
             <table class="table table--stack table--engines">
               <caption class="sr-only">The engine and acceleration on each kind of computer</caption>
@@ -1061,7 +1061,7 @@
           </details>
           <details class="more">
             <summary><span>Local API for other apps</span></summary>
-            <p class="more-intro">Off by default. Turn it on in Settings &gt; This computer &gt; Advanced and copy the loopback address shown there (the desktop app prefers <code>http://127.0.0.1:24317/v1</code> and picks another free port if busy). Other apps on this computer can use your installed models through <code>GET /v1/models</code> and <code>POST /v1/chat/completions</code>. Text only, with no API key.</p>
+            <p class="more-intro">Off by default. Turn it on in Settings &gt; This computer &gt; Advanced and copy the loopback address shown there (the desktop app prefers <code>http://127.0.0.1:24317/v1</code> and picks another free port if busy). Other apps on this computer can use your installed models through <code>GET /v1/models</code> and <code>POST /v1/chat/completions</code>. No API key is required.</p>
           </details>
         <details class="more verify">
           <summary><span>Signing, first launch, and <span class="nowrap">SHA-256</span> checks</span></summary>
@@ -1112,7 +1112,7 @@
           <li><a class="platform" data-asset="mac-x64" href="https://github.com/aryarashid/cloudless/releases/download/v2.7.21/Cloudless-2.7.21-mac-x64.dmg">Mac · Intel<small>136 MB</small></a></li>
           <li><a class="platform" data-asset="win" href="https://github.com/aryarashid/cloudless/releases/download/v2.7.21/Cloudless-2.7.21-win-x64.exe">Windows<small>129 MB</small></a></li>
           <li><a class="platform" data-asset="linux" href="https://github.com/aryarashid/cloudless/releases/download/v2.7.21/Cloudless-2.7.21-linux-x86_64.AppImage">Linux<small>136 MB</small></a></li>
-          <li><a class="platform" data-asset="android" href="https://github.com/aryarashid/cloudless/releases/download/v2.7.21/Cloudless-2.7.21-android-arm64.apk">Android<small>96 MB</small></a></li>
+          <li><a class="platform" href="https://play.google.com/store/apps/details?id=ai.cloudless.android">Android<small>Google Play</small></a></li>
           <li><a class="platform" href="https://apps.apple.com/app/id6840865350?pt=127784283&amp;ct=site-home-platforms&amp;mt=8">iPhone &amp; iPad<small>App Store</small></a></li>
         </ul>
       </div>

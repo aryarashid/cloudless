@@ -1147,7 +1147,12 @@ describe("public site metadata", () => {
     const html = readSite("index.html");
     const appJs = readSite("app.js");
     const finale = html.slice(html.indexOf('<section class="finale"'));
-    for (const asset of ["mac-arm64", "mac-x64", "win", "linux", "android"]) {
+    const play = "https://play.google.com/store/apps/details?id=ai.cloudless.android";
+    expect(finale).toContain(`<a class="platform" href="${play}">`);
+    expect(html).toContain(`android: { label: "Get it on Google Play", store: "${play}"`);
+    expect(html).toContain('data-platform="android" href="https://github.com/aryarashid/cloudless/releases/download/');
+    expect(appJs).toContain("if (!target.jump && !target.store)");
+    for (const asset of ["mac-arm64", "mac-x64", "win", "linux"]) {
       expect(finale).toContain(`<a class="platform" data-asset="${asset}" href="https://github.com/aryarashid/cloudless/releases/download/`);
     }
     expect(appJs).toContain('document.querySelectorAll("a.platform[data-asset]")');

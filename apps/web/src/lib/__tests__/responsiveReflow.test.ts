@@ -74,6 +74,19 @@ describe("responsive reflow, 200% text scaling, and empty-chat top-scroll regres
     expect(host.textContent).toContain("Read a document");
   });
 
+  it("sends both example files with the proposal comparison", async () => {
+    const onPick = vi.fn();
+    await act(async () => root.render(createElement(EmptyState, {
+      onPick, disabled: false, imageAvailable: false, imageReady: false, installedCount: 1,
+    })));
+    const starter = Array.from(host.querySelectorAll("button")).find((el) => el.textContent?.includes("Compare two proposals"));
+    await act(async () => starter!.click());
+    expect(onPick).toHaveBeenCalledWith(expect.stringContaining("Compare only the attached proposals."), undefined, [
+      expect.objectContaining({ name: "Garden proposal A.txt", content: expect.stringContaining("$450") }),
+      expect.objectContaining({ name: "Garden proposal B.txt", content: expect.stringContaining("$380") }),
+    ]);
+  });
+
   it("opens a sent document as plain text and keeps missing contents noninteractive", async () => {
     const content = "First line\n<b>This is part of the file</b>";
     const message = {

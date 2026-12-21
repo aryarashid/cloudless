@@ -184,7 +184,25 @@ function ReplyLink({ href, external, children }: { href?: string; external: bool
   );
 }
 
+// Only bind plain-text references to passages from the corresponding question.
+// Code, URLs and unknown source numbers stay exactly as the model wrote them.
+export const PassageContext = createContext<((label: string) => ReactNode) | undefined>(undefined);
+
+function PassageText({ children }: { children?: ReactNode }) {
+  const render = use(PassageContext);
+  if (!render) return children;
+  return Children.map(children, child => typeof child !== "string" ? child :
+    child.split(/(\[[1-5]\])/).map((part, index) => index % 2
+      ? <span key={index}>{render(part)}</span> : part));
+}
+
 const components: Components = {
+  p({ children }) {
+    return <p><PassageText>{children}</PassageText></p>;
+  },
+  td({ children, style }) {
+    return <td style={style}><PassageText>{children}</PassageText></td>;
+  },
   pre({ node, children }) {
     return <Fence node={node}>{children}</Fence>;
   },
@@ -229,38 +247,43 @@ const components: Components = {
 const remarkPlugins = [remarkGfm];
 
 /**
- * Splits streaming Markdown into settled top-level blocks and a growing tail block,
- * respecting fenced code blocks so completed sections stay memoized at high token rates.
+ * Cache one checkpoint per reply, never across chats. A reset or edit can
+ * reuse it only when every character through the blank line still matches.
+ * Lists, indented code, quotes and HTML can cross blank lines. A reference
+ * or footnote definition can also change an earlier block. Render those
+ * replies as one document rather than guessing where their scope ends.
  */
-function splitStreamingBlocks(content: string): { settled: string[]; tail: string } {
-  const lines = content.split("\n");
-  const blocks: string[] = [];
-  let current: string[] = [];
-  let inFence: { char: string; count: number } | null = null;
-
-  for (const line of lines) {
-    const fenceMatch = /^(?: {0,3})(`{3,}|~{3,})/.exec(line);
-    if (fenceMatch) {
-      const marker = fenceMatch[1]!;
-      if (!inFence) {
-        inFence = { char: marker[0]!, count: marker.length };
-      } else if (marker[0] === inFence.char && marker.length >= inFence.count && /^[ \t]*$/.test(line.slice(fenceMatch[0].length))) {
-        inFence = null;
+function createStreamSplitter() {
+  let prefix = "";
+  let blocks: string[] = [];
+  return (content: string) => {
+    const reuse = content.startsWith(prefix);
+    let offset = reuse ? prefix.length : 0;
+    const settled = reuse ? blocks.slice() : [];
+    let inFence: { char: string; count: number } | null = null;
+    let boundary = offset;
+    const lines = content.slice(offset).split("\n");
+    for (const line of lines) {
+      const fence = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+      if (inFence) {
+        if (fence && fence[1]![0] === inFence.char && fence[1]!.length >= inFence.count && !fence[2]!.trim()) {
+          inFence = null;
+        }
+      } else if (fence && (fence[1]![0] !== "`" || !fence[2]!.includes("`"))) {
+        inFence = { char: fence[1]![0]!, count: fence[1]!.length };
+      } else if (/^(?: {4}| *\t| {0,3}(?:[><\[]|(?:[-+*]|\d{1,9}[.)])(?:\s|$)))/.test(line)) {
+        return { settled: [], tail: content };
+      } else if (!line.trim() && offset > boundary && offset + line.length + 1 < content.length) {
+        const block = content.slice(boundary, offset - 1);
+        if (block.trim()) settled.push(block);
+        boundary = offset + line.length + 1;
       }
+      offset += line.length + 1;
     }
-    if (!inFence && line.trim() === "" && current.length > 0) {
-      blocks.push(current.join("\n"));
-      current = [];
-    } else {
-      current.push(line);
-    }
-  }
-  const tail = current.join("\n");
-  if (!tail && blocks.length > 0) {
-    const last = blocks.pop()!;
-    return { settled: blocks, tail: last };
-  }
-  return { settled: blocks, tail };
+    prefix = content.slice(0, boundary);
+    blocks = settled;
+    return { settled, tail: content.slice(boundary) };
+  };
 }
 
 /**
@@ -299,9 +322,10 @@ export const MarkdownRenderer = memo(function MarkdownRenderer({
 }) {
   // A visual is only run once its block is whole. While the reply streams, completed blocks
   // stay memoized and only the growing tail re-parses.
+  const splitStreamingBlocks = useMemo(createStreamSplitter, []);
   const split = useMemo(
     () => (streaming ? splitStreamingBlocks(content) : null),
-    [content, streaming],
+    [content, streaming, splitStreamingBlocks],
   );
   const tailText = split ? split.tail : content;
   const state = useMemo<RenderState>(() => {
