@@ -26,6 +26,7 @@ jobs:
       - run: node --check apps/site/app.js
       - run: node scripts/check-site.mjs
       - run: node --test scripts/check-release-channels.test.mjs
+      - run: node --test scripts/doc-eval.test.mjs
       - name: Verify published platform versions and download destinations
         if: github.event_name == 'push'
         env:

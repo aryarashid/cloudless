@@ -70,22 +70,57 @@ function excerpts(content: string) {
   return chunks;
 }
 
+type SearchFile = {
+  name: string;
+  chunks: Omit<LibraryHit, "name">[];
+  tokens: string[];
+  vectors: Buffer;
+};
+
+// Only retain the last collection (at most 4,000 passages) for this open database.
+// Local imports/removals clear it below. data_version also catches other SQLite writers.
+const recent = new WeakMap<DatabaseSync, { collection: string; version: number; files: SearchFile[] }>();
+
+function searchableFiles(db: DatabaseSync, collection: string): SearchFile[] {
+  const version = Number(db.prepare("PRAGMA data_version").get()!.data_version);
+  const cached = recent.get(db);
+  if (cached?.collection === collection && cached.version === version) return cached.files;
+  const files: SearchFile[] = [];
+  const rows = db.prepare("SELECT name, chunks, vectors FROM library_files WHERE collection=? ORDER BY name");
+  for (const row of rows.iterate(collection)) {
+    const chunks: SearchFile["chunks"] = JSON.parse(String(row.chunks));
+    const bytes = row.vectors as Uint8Array;
+    files.push({
+      name: String(row.name), chunks,
+      // Both ends are padded so "pay" cannot match "payment".
+      tokens: chunks.map(chunk => " " + words(chunk.text).join(" ") + " "),
+      vectors: Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength),
+    });
+  }
+  recent.set(db, { collection, version, files });
+  return files;
+}
+
 function search(db: DatabaseSync, collection: string, query: string): LibraryHit[] {
   const terms = words(query).filter(t => !/^(a|the|how|does|what|is|are|in|of|my|and|do|to|compare|between|documents|files|these|those)$/.test(t));
   const comparison = /\b(compare|versus|differences?|contrast|vs)\b/i.test(query);
   const vector = embed(terms);
   const candidates: (LibraryHit & { score: number })[] = [];
-  const rows = db.prepare("SELECT name, chunks, vectors FROM library_files WHERE collection=? ORDER BY name");
-  for (const row of rows.iterate(collection)) {
-    const chunks: Omit<LibraryHit, "name">[] = JSON.parse(String(row.chunks));
-    const vectors = Buffer.from(row.vectors as Uint8Array);
+  const needles = terms.map(t => " " + t + " ");
+  for (const { name, chunks, vectors, tokens } of searchableFiles(db, collection)) {
     chunks.forEach((chunk, i) => {
-      const tokens = new Set(words(chunk.text));
-      const exact = terms.filter(t => tokens.has(t)).length;
+      const text = tokens[i]!;
+      let exact = 0;
+      if (terms.length <= 12) {
+        for (const needle of needles) if (text.includes(needle)) exact++;
+      } else {
+        const present = new Set(text.split(" "));
+        for (const term of terms) if (present.has(term)) exact++;
+      }
       let cosine = 0;
       for (let j = 0; j < width; j++) cosine += vector[j]! * vectors.readFloatLE(4 * (i * width + j));
       if (!exact && cosine < 0.24 && !(comparison && !terms.length && !i)) return;
-      candidates.push({ ...chunk, name: String(row.name), score: cosine + exact / Math.max(terms.length, 1) });
+      candidates.push({ ...chunk, name, score: cosine + exact / Math.max(terms.length, 1) });
     });
   }
   candidates.sort((a, b) => b.score - a.score);
@@ -118,6 +153,7 @@ export function library(db: DatabaseSync, body: Record<string, unknown>): Librar
     case "list": break;
     case "remove":
       db.prepare("DELETE FROM library_files WHERE id=?").run(field("id", 36));
+      recent.delete(db);
       break;
     case "add": {
       const collection = field("collection", 60);
@@ -135,6 +171,7 @@ export function library(db: DatabaseSync, body: Record<string, unknown>): Librar
       chunks.forEach(({ text }, i) => embed(words(text)).forEach((x, j) => vectors.writeFloatLE(x, 4 * (i * width + j))));
       db.prepare("INSERT INTO library_files (id, collection, name, passages, chunks, vectors) VALUES (?,?,?,?,?,?)")
         .run(randomUUID(), collection, name, chunks.length, JSON.stringify(chunks), vectors);
+      recent.delete(db);
       break;
     }
     case "search":

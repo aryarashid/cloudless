@@ -1409,14 +1409,20 @@ export class CloudlessDatabase {
     }
   }
 
-  listMessages(conversationId: string): ChatMessage[] {
+  listMessages(conversationId: string, options: { forPrompt?: boolean } = {}): ChatMessage[] {
     if (this.sqlite) {
-      const rows = this.sqlite.prepare("SELECT * FROM messages WHERE conversationId = ? ORDER BY createdAt, rowid")
+      // A long chat can have many MB of reasoning that never enters the next prompt.
+      // Leave it in SQLite for these reads. Viewing the chat still loads the full record.
+      const columns = options.forPrompt
+        ? "id, conversationId, role, content, NULL AS reasoning, reasoningDurationMs, modelId, createdAt, tokensPerSecond, aborted, attachments, images, clarifications"
+        : "*";
+      const rows = this.sqlite.prepare(`SELECT ${columns} FROM messages WHERE conversationId = ? ORDER BY createdAt, rowid`)
         .all(conversationId) as unknown as MessageRow[];
       return rows.map(fromMessageRow);
     }
     return this.state.messages.filter((item) => item.conversationId === conversationId)
-      .sort((a, b) => a.createdAt - b.createdAt).map(cloneMessage);
+      .sort((a, b) => a.createdAt - b.createdAt)
+      .map(item => cloneMessage(options.forPrompt ? { ...item, reasoning: null } : item));
   }
 
   getMessage(conversationId: string, messageId: string): ChatMessage | undefined {

@@ -93,6 +93,40 @@ function makeFakeDeps(runtimeReady: boolean) {
 }
 
 describe("SetupOrchestrator manual model activation recovery", () => {
+  it.each(["model_update", "models_update"])(
+    "opens chat when a manual model arrives via %s while the starter download is stalled",
+    async (event) => {
+      const { modelManager, runtime, models } = makeFakeDeps(true);
+      const setup = new SetupOrchestrator(hardwareClone(), modelManager, runtime);
+      const starter = models[0]!;
+      const loaded: string[] = [];
+      runtime.ensureModelLoaded = async (id) => { loaded.push(id); };
+      let started!: () => void;
+      const queued = new Promise<void>(resolve => { started = resolve; });
+      modelManager.startDownload = async () => {
+        starter.status = "downloading";
+        started();
+        return starter;
+      };
+      const running = setup.startAutoSetup();
+      await queued;
+      expect(setup.getStatus().phase).toBe("downloading_first");
+      const local = makeModel("manual", "installed");
+      models.push(local);
+      modelManager.emit(event, event === "model_update" ? local : [...models]);
+      await new Promise<void>(resolve => setImmediate(resolve));
+      expect(setup.getStatus()).toMatchObject({ phase: "ready", readyForChat: true, error: null });
+      expect(loaded).toEqual(["manual"]);
+      // A later failure on the original transfer must not send the user back to setup.
+      starter.status = "error";
+      modelManager.emit("model_update", starter);
+      await running;
+      expect(setup.getStatus()).toMatchObject({ phase: "ready", readyForChat: true, error: null });
+      expect(modelManager.listenerCount("models_update")).toBe(1);
+      expect(modelManager.listenerCount("model_update")).toBe(1);
+    },
+  );
+
   it("downloads just the first model unless the user requests the other recommendations", async () => {
     for (const optIn of [false, true]) {
       const { modelManager, runtime, models } = makeFakeDeps(true);

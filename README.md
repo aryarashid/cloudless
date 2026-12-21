@@ -169,8 +169,12 @@ node scripts/smoke-test-e2e.mjs               # Local API & SQLite/JSON smoke te
 node scripts/smoke-test-e2e.mjs --live-model  # Real model download + llama-server stream test
 node scripts/smoke-test-e2e.mjs --first-reply     # Time clean launch through the first saved reply, including model download
 node scripts/smoke-test-e2e.mjs --live-documents  # Download Qwen Mini (~533 MB), then test offline quotes in chat and a project
+node scripts/smoke-test-e2e.mjs --eval-documents  # Score retrieved passages, values, citations and a missing fact with Mini
+node scripts/bench-local-data.mjs                  # Time a synthetic 2,000-message chat and 4,000-passage library after build
 pnpm dist:mac                                 # Build an Apple Silicon .dmg
 ```
+
+The document evaluation reports model quality separately from execution errors. Inspect the scores even when the command succeeds. It checks short synthetic examples, including conflicting contract versions. The local data benchmark uses a disposable database and measures storage work before inference. It does not download a model or open your chats.
 
 ## Contributing
 

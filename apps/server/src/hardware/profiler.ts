@@ -184,7 +184,7 @@ async function detectCpuModel(): Promise<string> {
   return "Unknown processor";
 }
 
-async function detectAvailableMemoryBytes(totalBytes: number): Promise<number> {
+export async function detectAvailableMemoryBytes(totalBytes: number): Promise<number> {
   // os.freemem() on macOS ignores reclaimable cache, so it looks alarmingly low.
   if (process.platform === "darwin") {
     const out = await run("vm_stat", []);

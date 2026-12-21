@@ -18,7 +18,7 @@ const turn: StreamCompletionOptions = {
 const hardware = { tier: "standard" } as HardwareProfile;
 
 /** A runtime whose "engine" is a stand-in HTTP server and a separate stand-in process. */
-async function fixture(backend: "llama" | "mlx", options: { closedPort?: boolean } = {}) {
+async function fixture(backend: "llama" | "mlx", options: { closedPort?: boolean; idle?: boolean } = {}) {
   const http = createServer();
   const response = new Promise<ServerResponse>((resolve) => {
     http.once("request", (_req, res) => {
@@ -49,14 +49,70 @@ async function fixture(backend: "llama" | "mlx", options: { closedPort?: boolean
   const runtime = backend === "llama" ? new LlamaRuntime(resolveCloudlessPaths(), hardware) : new MlxRuntime(resolveCloudlessPaths(), hardware);
   Object.assign(runtime, {
     activeModelId: turn.modelId,
-    server: { port: address.port, child, modelId: turn.modelId, contextSize: turn.contextLength, exited: false, apiKey: null },
+    server: {
+      port: address.port, child, modelId: turn.modelId, contextSize: turn.contextLength, exited: false, apiKey: null,
+      lastUsedAt: options.idle ? Date.now() - 600_000 : Date.now(),
+    },
   });
-  return { runtime, child, childExit, response };
+  return { runtime, child, childExit, response, http };
 }
 
 const frame = (delta: Record<string, unknown>) => `data: ${JSON.stringify({ choices: [{ delta }] })}\n\n`;
 
 describe.each(["llama", "mlx"] as const)("%s engine lost mid-reply", (backend) => {
+  it("retires an unresponsive idle worker before sending any prompt", async () => {
+    const { runtime, child, response } = await fixture(backend, { idle: true });
+    // Stop at the reload boundary. The fixture has no MLX build or llama binary.
+    if (runtime instanceof LlamaRuntime) vi.spyOn(runtime, "ensureRuntime").mockRejectedValue(new Error("reloading"));
+    const onChunk = vi.fn();
+    const onModelLoading = vi.fn();
+    const result = runtime.streamChatCompletion({ ...turn, onModelLoading }, onChunk).catch((error: unknown) => error);
+    const res = await response;
+    expect(res.req.url).toBe("/health");
+    expect(res.req.method).toBe("GET");
+    // Deliberately leave the connection open until the health check times out.
+    const disconnected = once(res, "close");
+    expect(await result).toBeInstanceOf(Error);
+    await disconnected;
+    expect(onChunk).not.toHaveBeenCalled();
+    expect(onModelLoading).toHaveBeenCalledOnce();
+    expect(child.signalCode).toBe("SIGTERM");
+    expect(runtime.getActiveModelId()).toBeNull();
+  });
+
+  it("reuses a healthy worker after idle and skips the probe on the next warm turn", async () => {
+    const { runtime, child, response, http } = await fixture(backend, { idle: true });
+    const onModelLoading = vi.fn();
+    const first = runtime.streamChatCompletion({ ...turn, onModelLoading }, vi.fn());
+    const probe = await response;
+    expect(probe.req.url).toBe("/health");
+    const requests: string[] = [];
+    http.on("request", (req, res) => {
+      requests.push(req.method + " " + req.url);
+      res.end(frame({ content: "answer" }) + "data: [DONE]\n\n");
+    });
+    probe.end("ok");
+    await expect(first).resolves.toMatchObject({ content: "answer", aborted: false });
+    await expect(runtime.streamChatCompletion(turn, vi.fn())).resolves.toMatchObject({ content: "answer", aborted: false });
+    expect(requests).toEqual(["POST /v1/chat/completions", "POST /v1/chat/completions"]);
+    expect(onModelLoading).not.toHaveBeenCalled();
+    expect(child.signalCode).toBeNull();
+  });
+
+  it("honors Stop during the health check without replacing the idle worker", async () => {
+    const { runtime, child, response } = await fixture(backend, { idle: true });
+    const controller = new AbortController();
+    const onModelLoading = vi.fn();
+    const result = runtime.streamChatCompletion({ ...turn, onModelLoading, signal: controller.signal }, vi.fn());
+    const probe = await response;
+    expect(probe.req.url).toBe("/health");
+    controller.abort();
+    await expect(result).resolves.toMatchObject({ aborted: true });
+    expect(onModelLoading).not.toHaveBeenCalled();
+    expect(child.signalCode).toBeNull();
+    expect(runtime.getActiveModelId()).toBe(turn.modelId);
+  });
+
   it("says the engine stopped, not 'terminated', when its process dies part way through", async () => {
     const { runtime, child, childExit, response } = await fixture(backend);
     const onChunk = vi.fn();

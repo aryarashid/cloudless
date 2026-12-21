@@ -339,13 +339,6 @@ function parseContentRange(header: string | null): { start: number | null; total
   return { start, total };
 }
 
-function isAbortError(error: unknown): boolean {
-  return (
-    error instanceof Error &&
-    (error.name === "AbortError" || (error as { code?: string }).code === "ABORT_ERR")
-  );
-}
-
 function sleep(ms: number, signal: AbortSignal): Promise<void> {
   return new Promise((resolve, reject) => {
     if (signal.aborted) {
@@ -1754,7 +1747,8 @@ export class ModelManager extends EventEmitter implements IModelManager {
           await removePartWithMeta(partPath);
           throw new Error("Download restarted after a range mismatch");
         }
-        totalBytes = range.total ?? offset + Number(response.headers.get("content-length") ?? 0);
+        // A mirror can cap each 206. Content-Length describes this slice, not the whole model.
+        totalBytes = range.total ?? definition.sizeBytes;
       } else {
         // The server ignored our range request; start over.
         if (offset > 0) await truncate(partPath, 0).catch(() => undefined);
@@ -1836,7 +1830,8 @@ export class ModelManager extends EventEmitter implements IModelManager {
     } catch (error) {
       if (signal.aborted) throw new DownloadCancelled();
       if (attempt.signal.aborted) throw new Error("The connection stalled");
-      if (isAbortError(error)) throw new DownloadCancelled();
+      // A stream can abort without either controller firing. Retry from disk instead of
+      // treating a transport error as the user's request to discard the partial.
       throw error;
     } finally {
       clearTimeout(stallTimer);

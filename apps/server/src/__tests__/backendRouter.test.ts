@@ -493,6 +493,16 @@ describe("AdaptiveInferenceRouter", () => {
     expect(llama.stream).not.toHaveBeenCalled();
   });
 
+  it.each(["llama", "vision"] as const)("does not queue %s warm-up and first reply behind optional MLX detection", async (mode) => {
+    const { llama, mlx, router } = setup(hardware(), mode === "llama" ? "llama" : "auto");
+    const input = chatOptions(mode === "vision" ? { mmprojPath: "/models/vision.gguf" } : {});
+    await router.ensureModelLoaded(input.modelId, input.modelPath, input.contextLength, undefined, input.mmprojPath);
+    await router.streamChatCompletion(input, vi.fn());
+    expect(mlx.detectMlx).not.toHaveBeenCalled();
+    expect(llama.ensureModelLoaded).toHaveBeenCalledOnce();
+    expect(llama.stream).toHaveBeenCalledOnce();
+  });
+
   it("honors preference 'llama' even when MLX is available", async () => {
     const { llama, mlx, router } = setup(hardware(), "llama");
     await router.streamChatCompletion(chatOptions(), () => undefined);

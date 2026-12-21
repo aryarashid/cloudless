@@ -23,7 +23,7 @@ import {
   ToolCallAccumulator,
   type ToolCallDeltaChunk,
 } from "./agentTools.js";
-import { describeLostEngine, isLostEngineConnection } from "./engineFailure.js";
+import { canReuseEngine, describeLostEngine, isLostEngineConnection } from "./engineFailure.js";
 import { ReplyFormatParser } from "./harmonyStream.js";
 import { effectiveContextLength } from "../hardware/profiler.js";
 import { chatTemplateKwargs, mlxThinkingControls, thinkingOptions } from "./modelControls.js";
@@ -182,6 +182,7 @@ export interface MlxRuntimeOptions {
 interface MlxServer {
   thinkingControls: Awaited<ReturnType<typeof mlxThinkingControls>>;
   child: ChildProcess;
+  lastUsedAt?: number;
   port: number;
   modelId: string;
   repo: string;
@@ -687,13 +688,13 @@ export class MlxRuntime extends EventEmitter {
     this.storageManager = storageManager;
   }
 
-  ensureModelLoaded(modelId: string, contextLength: number, signal?: AbortSignal): Promise<void> {
+  ensureModelLoaded(modelId: string, contextLength: number, signal?: AbortSignal, onRecovery?: () => void): Promise<void> {
     if (signal?.aborted) return Promise.reject(abortError());
     const epoch = this.stopEpoch;
     let started = false;
     const run = this.switchChain.then(() => {
       started = true;
-      return this.loadModel(modelId, contextLength, epoch, signal);
+      return this.loadModel(modelId, contextLength, epoch, signal, onRecovery);
     });
     this.switchChain = run.catch(() => undefined);
     if (!signal) return run;
@@ -720,13 +721,25 @@ export class MlxRuntime extends EventEmitter {
     contextLength: number,
     epoch: number,
     signal?: AbortSignal,
+    onRecovery?: () => void,
   ): Promise<void> {
     const assertNotStopped = () => {
       if (signal?.aborted) throw abortError();
       if (epoch !== this.stopEpoch) throw new Error("Apple MLX was stopped.");
     };
     assertNotStopped();
-    if (this.isServingWindow(modelId, contextLength)) return;
+    const current = this.server;
+    if (current && this.isServingWindow(modelId, contextLength)) {
+      const healthy = await canReuseEngine(current, signal);
+      assertNotStopped();
+      if (healthy && this.server === current && !current.exited) return;
+      onRecovery?.();
+      if (this.server === current) {
+        await this.stopServer();
+        this.setModelState(null, null);
+        assertNotStopped();
+      }
+    }
     const longTier = this.longContextTier(modelId);
     const pack = longTier?.pack ?? null;
     const repo = pack?.repo ?? getMlxRepoForModel(modelId);
@@ -965,6 +978,7 @@ export class MlxRuntime extends EventEmitter {
       } finally {
         loadAbort.abort();
       }
+      server.lastUsedAt = Date.now();
       this.setModelState(modelId, null);
     } catch (error) {
       // Any exit before the server is ready (including a Stop that lands while the old server is
@@ -1127,11 +1141,15 @@ export class MlxRuntime extends EventEmitter {
       aborted = true;
       return finish();
     }
-    const needsLoad = !this.isServingWindow(options.modelId, options.contextLength);
+    let needsLoad = !this.isServingWindow(options.modelId, options.contextLength);
     if (needsLoad) options.onModelLoading?.();
+    const onRecovery = () => {
+      if (!needsLoad) options.onModelLoading?.();
+      needsLoad = true;
+    };
     const loadStartedAt = performance.now();
     try {
-      await this.ensureModelLoaded(options.modelId, options.contextLength, options.signal);
+      await this.ensureModelLoaded(options.modelId, options.contextLength, options.signal, onRecovery);
       if (needsLoad) loadMs = performance.now() - loadStartedAt;
     } catch (error) {
       if (options.signal?.aborted || (error instanceof Error && error.name === "AbortError")) {
@@ -1309,6 +1327,7 @@ export class MlxRuntime extends EventEmitter {
     } finally {
       pollingPrefill = false;
       clearTimeout(prefillTimer);
+      server.lastUsedAt = Date.now();
       watchdog.clear();
     }
     return finish();

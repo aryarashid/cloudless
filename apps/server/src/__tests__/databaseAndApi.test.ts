@@ -129,6 +129,16 @@ function message(conversationId: string, id: string, content: string, createdAt:
 }
 
 describe("CloudlessDatabase", () => {
+  it("omits stored reasoning from prompt history without changing the saved chat", () => {
+    const { id } = db.createConversation(modelId);
+    const question = db.addMessage({ conversationId: id, role: "user", content: "Explain.",
+      attachments: [{ kind: "document", name: "Notes.txt", size: 10, content: "Some notes" }] });
+    const answer = db.addMessage({ conversationId: id, role: "assistant", content: "Explanation",
+      reasoning: "Prior work".repeat(1000), reasoningDurationMs: 42 });
+    expect(db.listMessages(id, { forPrompt: true })).toEqual([question, { ...answer, reasoning: null }]);
+    expect(db.listMessages(id)).toEqual([question, answer]);
+  });
+
   it("creates, finds, renames, pins and deletes conversations", () => {
     const a = db.createConversation(modelId, "Weekend meals");
     const b = db.createConversation(modelId, "Book club");
@@ -1652,6 +1662,9 @@ describe("Round 2 hardening", () => {
     const route = `/api/conversations/${chat.id}/messages`;
     await readChat(await request(route, "POST", { content: "hello", clientMessageId: "client-1" }));
     const retried = await readChat(await request(route, "POST", { content: "hello", clientMessageId: "client-1" }));
+    expect(retried.find(event => event.type === "done")).toMatchObject({
+      message: { content: text.answer, reasoning: text.reasoning },
+    });
     const users = db.listMessages(chat.id).filter((message) => message.role === "user");
     expect(users).toHaveLength(1);
     expect(retried.find((event) => event.type === "user_message")).toMatchObject({ message: { id: users[0]!.id } });

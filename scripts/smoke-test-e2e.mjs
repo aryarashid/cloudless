@@ -2,6 +2,7 @@
 // Run after building @cloudless/shared and @cloudless/server.
 // --first-reply measures a clean server launch through automatic setup and a saved reply.
 // --live-model downloads the recommended Fast GGUF into the temporary install.
+// --eval-documents reports retrieval, facts, citations and abstention on synthetic questions.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -11,12 +12,14 @@ import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
+import { cases, comparison, scoreAnswer, summarize } from "./doc-eval.mjs";
 
 const args = process.argv.slice(2);
-assert(args.length <= 1 && args.every(arg => ["--live-model", "--live-documents", "--first-reply"].includes(arg)),
-  "Usage: node scripts/smoke-test-e2e.mjs [--live-model | --live-documents | --first-reply]");
+assert(args.length <= 1 && args.every(arg => ["--live-model", "--live-documents", "--eval-documents", "--first-reply"].includes(arg)),
+  "Usage: node scripts/smoke-test-e2e.mjs [--live-model | --live-documents | --eval-documents | --first-reply]");
 const firstReply = args.includes("--first-reply");
-const documents = args.includes("--live-documents");
+const evaluate = args.includes("--eval-documents");
+const documents = args.includes("--live-documents") || evaluate;
 const live = args.length > 0;
 const token = randomUUID();
 const bundle = fileURLToPath(new URL("../apps/server/dist/server.mjs", import.meta.url));
@@ -137,28 +140,44 @@ async function exercise(base, dataDir, signal) {
     // Compare a plain chat and a project with the same document. No network after the model download.
     await request("/api/settings", { webAccessEnabled: false, temperature: 0, memoryEnabled: false,
       connectionsEnabled: false, foundWorkflowsEnabled: false }, 15_000, "PATCH");
-    const collection = "Plans";
-    for (const [name, content] of [
-      ["Oak.txt", "Oak requires 24 hours notice for cancellation."],
-      ["Maple.txt", "Maple requires 48 hours notice for cancellation."],
-    ]) await json("/api/library", { action: "add", collection, name, content });
-    const query = "Compare the cancellation terms for Oak and Maple.";
-    const { hits } = await json("/api/library", { action: "search", collection, query });
-    assert.equal(new Set(hits.map(hit => hit.name)).size, 2);
-    const comparison = await json("/api/conversations", { modelId: model.id });
-    const comparisonRoute = "/api/conversations/" + comparison.id;
-    const started = performance.now();
-    const result = await request(comparisonRoute + "/messages", {
-      modelId: model.id, content: query, enableThinking: false,
-      attachments: hits.map(({ name, text }, i) => ({
-        name: `[${i + 1}] ${name} · passage 1`, content: text, kind: "document", mimeType: "text/x-cloudless-passage",
-      })),
-    }, 5 * 60_000);
-    const { finalMessage } = await readAnswer(result, started);
-    console.log("Offline comparison", finalMessage.content);
-    assert.match(finalMessage.content, /24/);
-    assert.match(finalMessage.content, /48/);
-    assert.deepEqual((await json(comparisonRoute)).messages.at(-1), finalMessage);
+    const scores = [];
+    for (const fixture of evaluate ? cases : [comparison]) {
+      const { id: collection, question, sources } = fixture;
+      for (const { name, text } of sources) {
+        await json("/api/library", { action: "add", collection, name, content: text });
+      }
+      const { hits } = await json("/api/library", { action: "search", collection, query: question });
+      if (!hits.length) {
+        console.log(`No passages retrieved for ${collection}`);
+        scores.push(scoreAnswer(fixture, [], ""));
+        continue;
+      }
+      const thread = await json("/api/conversations", { modelId: model.id });
+      const path = "/api/conversations/" + thread.id;
+      const started = performance.now();
+      const result = await request(path + "/messages", {
+        modelId: model.id, enableThinking: false,
+        content: collection === "absent" ? question : question +
+          " Give one line per source with its name, the number of hours and the source number in brackets.",
+        attachments: hits.map(({ name, text, passage }, i) => ({
+          name: `[${i + 1}] ${name} · passage ${passage}`, content: text, kind: "document", mimeType: "text/x-cloudless-passage",
+        })),
+      }, 5 * 60_000);
+      const { finalMessage } = await readAnswer(result, started);
+      assert.deepEqual((await json(path)).messages.at(-1), finalMessage);
+      const score = scoreAnswer(fixture, hits, finalMessage.content);
+      console.log(JSON.stringify({ collection, order: hits.map(hit => hit.name), answer: finalMessage.content, score }));
+      scores.push(score);
+    }
+    if (evaluate) {
+      // Report model quality separately from smoke test pass/fail. Missing
+      // citations and unsupported answers must remain visible in the totals.
+      console.log(JSON.stringify({ model: model.id, ...summarize(scores) }));
+      return;
+    }
+    assert.equal(scores[0].retrieved, comparison.sources.length, "Expected both source passages");
+    assert.equal(scores[0].facts, comparison.sources.length, "Expected Oak 24 hours and Maple 48 hours");
+    assert.equal(scores[0].extraRows, 0, "Unexpected extra quantities or references");
     const project = join(dataDir, "hike");
     const meeting = "Meet at Cedar Bridge at 8:15 a.m. on Sunday.";
     const text = ["Trail notes", meeting, "Bring two litres of water per person.",

@@ -47,3 +47,28 @@ test("a collection rejects blank and oversized documents and preserves other sav
     db.close();
   }
 });
+
+test("repeat searches follow additions and replacements from another window, including after a collection switch", () => {
+  const dir = mkdtempSync(join(tmpdir(), "cloudless-library-"));
+  const file = join(dir, "library.db");
+  const reader = new CloudlessDatabase(file);
+  const writer = new CloudlessDatabase(file);
+  const collection = "Plans";
+  const search = (group = collection) => reader.library({ action: "search", collection: group, query: "cafe" }).hits;
+  const add = { action: "add", name: "Menu", collection };
+  try {
+    expect(search()).toEqual([]);
+    const { files } = reader.library({ ...add, content: "Café hours: Monday" });
+    expect(search()[0]?.text).toBe("Café hours: Monday");
+    expect(search()[0]?.text).toBe("Café hours: Monday");
+    writer.library({ action: "remove", id: files[0]!.id });
+    writer.library({ ...add, content: "Café hours: Friday" });
+    expect(search().map(h => h.text)).toEqual(["Café hours: Friday"]);
+    expect(search("Other")).toEqual([]);
+    expect(search()[0]?.text).toBe("Café hours: Friday");
+  } finally {
+    reader.close();
+    writer.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
