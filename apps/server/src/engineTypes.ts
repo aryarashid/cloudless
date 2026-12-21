@@ -77,6 +77,7 @@ export interface StreamCompletionOptions {
    */
   toolChoice?: "auto" | "none" | "required" | { type: "function"; function: { name: string } };
   parallelToolCalls?: boolean;
+  responseFormat?: { type: "json_object" | "json_schema"; json_schema?: unknown };
   /** Strip inline `<tool_call>...</tool_call>` markup from visible output even when no tools are offered (for example on a final round after tool calls). */
   stripInlineToolCalls?: boolean;
   temperature?: number;

@@ -1811,6 +1811,7 @@ export class LlamaRuntime extends EventEmitter implements ILlamaRuntime {
           // Reports prompt reading as it goes, so the stall watchdog can tell a long prompt from a hang.
           return_progress: true,
           ...(options.maxTokens !== undefined ? { max_tokens: options.maxTokens } : {}),
+          ...(options.responseFormat ? { response_format: options.responseFormat } : {}),
           ...(options.tools?.length ? { tools: options.tools, tool_choice: options.toolChoice ?? "auto" } : {}),
           ...(options.tools?.length && options.parallelToolCalls !== undefined ? { parallel_tool_calls: options.parallelToolCalls } : {}),
           ...chatTemplateKwargs(options, server.thinkingControls),

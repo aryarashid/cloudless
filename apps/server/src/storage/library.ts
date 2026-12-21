@@ -23,7 +23,7 @@ function words(text: string) {
 
 // Greedy WordPiece tokenization and normalized mean pooling. Keep the original
 // per-token magnitudes, which encode the model's frequency weighting.
-function embed(tokens: string[]) {
+function embed(tokens: string[], count?: (pieces: number) => void) {
   const { vocab, weights } = loadModel();
   const summed = new Float32Array(width);
   for (const token of tokens) {
@@ -41,6 +41,7 @@ function embed(tokens: string[]) {
       ids.push(id);
       i = end;
     }
+    count?.(ids.length);
     for (const id of ids) {
       const offset = id * (width + 4);
       const scale = weights.readFloatLE(offset);
@@ -49,6 +50,10 @@ function embed(tokens: string[]) {
   }
   const norm = Math.hypot(...summed) || 1;
   return summed.map(x => x / norm);
+}
+
+export function embedText(text: string, count: (pieces: number) => void) {
+  return embed(words(text), count);
 }
 
 function excerpts(content: string) {

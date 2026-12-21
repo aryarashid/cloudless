@@ -266,11 +266,11 @@ export class AdaptiveInferenceRouter extends EventEmitter implements ILlamaRunti
     onChunk: (chunk: StreamChunk) => void,
   ): Promise<StreamCompletionResult> {
     const epoch = this.stopEpoch;
-    const needsVision = Boolean(options.mmprojPath) || messagesHaveImages(options.messages);
-    const selectedEngine = () => !needsVision && this.shouldUseMlx(options.modelId) ? "mlx" : "llama";
+    const needsLlama = Boolean(options.responseFormat || options.mmprojPath) || messagesHaveImages(options.messages);
+    const selectedEngine = () => !needsLlama && this.shouldUseMlx(options.modelId) ? "mlx" : "llama";
     if (options.signal?.aborted) return abortedResult(selectedEngine());
-    // MLX detection can take seconds. A text-only engine cannot serve a vision turn.
-    if (!needsVision && this.preference !== "llama") await this.ensureDetected(options.signal);
+    // Only llama.cpp supports our image projector and JSON grammar constraints.
+    if (!needsLlama && this.preference !== "llama") await this.ensureDetected(options.signal);
     if (options.signal?.aborted || epoch !== this.stopEpoch) return abortedResult(selectedEngine());
 
     // Fire loading/ready once, even when a failed MLX load hands over to llama.cpp.
@@ -290,8 +290,7 @@ export class AdaptiveInferenceRouter extends EventEmitter implements ILlamaRunti
       },
     };
 
-    // Vision turns require llama.cpp with `--mmproj`; mlx_lm.server is text-only.
-    const useMlx = !needsVision && this.shouldUseMlx(options.modelId) &&
+    const useMlx = !needsLlama && this.shouldUseMlx(options.modelId) &&
       (!options.thinkingChoice || (await this.mlx.supportsThinkingChoice?.(options.modelId, options.thinkingChoice)) !== false);
     if (options.signal?.aborted || epoch !== this.stopEpoch) return abortedResult(selectedEngine());
     if (useMlx) {

@@ -3,6 +3,7 @@ import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypt
 import { constants, createReadStream, existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { mkdir, open, unlink, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
+import { embeddings, matchesOutput, outputFormat, responseInput, textResponse } from "./localResponses.js";
 import { clientToolCalls, LocalChatError, localChatInput } from "./localChat.js";
 import { guardHttpErrors } from "../processGuards.js";
 import type { IncomingMessage, Server, ServerResponse } from "node:http";
@@ -430,7 +431,7 @@ function object(value: unknown): JsonObject {
 const maxSpeechJsonBytes = Math.ceil((MAX_SPEECH_WAV_BYTES * 4) / 3) + 64 * 1024;
 
 function bodyLimitFor(route: string): number {
-  if (route === "/v1/chat/completions") return maxChatJsonBytes;
+  if (route === "/v1/chat/completions" || route === "/v1/responses") return maxChatJsonBytes;
   if (route === "/api/attachments/extract") return maxExtractJsonBytes;
   if (route === "/api/speech/transcribe") return maxSpeechJsonBytes;
   if (/^\/api\/conversations\/[^/]+\/(?:messages|steer|queue)$/.test(route)) return maxChatJsonBytes;
@@ -4154,11 +4155,19 @@ export function createApiServer({
     }
   }
 
-  async function localCompletion(req: IncomingMessage, res: ServerResponse): Promise<void> {
+  async function localCompletion(req: IncomingMessage, res: ServerResponse, responses = false): Promise<void> {
     const body = await readBody(req);
     const model = requireInstalled(selectedModel(optionalString(body, "model")));
     const stream = optionalBoolean(body, "stream") ?? false;
-    const { images, ...input } = localChatInput(body);
+    const fields = responses ? responseInput(body) : body;
+    const { images, ...input } = localChatInput(fields);
+    const format = outputFormat(fields.response_format);
+    if (format) {
+      if (input.tools?.length) throw new HttpError(400, "Use either tools or structured JSON output.");
+      const shape = format.type === "json_schema" ? " Match this schema: " + JSON.stringify(format.json_schema.schema) : "";
+      input.messages.unshift({ role: "system", content: "Return only a valid JSON object without Markdown." + shape });
+    }
+    const response = responses ? textResponse(model.definition.id, event => sendSse(res, event)) : null;
     let mmprojPath: string | null = null;
     if (images.length) {
       // Reuse the desktop image format, dimensions and byte limits. Never fetch a remote URL,
@@ -4185,14 +4194,17 @@ export function createApiServer({
       if (stream) {
         startSse(res);
         trackStream(res);
-        sendChunk({ role: "assistant", content: "" });
+        if (response) response.start();
+        else sendChunk({ role: "assistant", content: "" });
       }
       const result = await useRuntime(() => runtime.streamChatCompletion({
         modelId, modelPath: model.localPath, contextLength: contextWindowFor(model.definition, hardware), temperature, signal,
-        ...input, ...(mmprojPath ? { mmprojPath } : {}),
+        ...input, ...(format ? { responseFormat: format } : {}), ...(mmprojPath ? { mmprojPath } : {}),
         ...(thinkingChoice ? { thinkingChoice, enableThinking: thinkingChoice !== "off" } : {}),
       }, ({ type, delta }) => {
-        if (stream) sendChunk(type === "content" ? { content: delta } : { reasoning_content: delta });
+        if (!stream || format) return;
+        if (!response) sendChunk(type === "content" ? { content: delta } : { reasoning_content: delta });
+        else if (type === "content") response.delta(delta);
       }), signal);
       if (result.aborted && !signal.aborted) {
         // Upstream inference stream terminated prematurely without a clean finish signal.
@@ -4209,6 +4221,21 @@ export function createApiServer({
         throw new HttpError(502, errorMessage(error));
       }
       const finishReason = calls ? "tool_calls" : result.finishReason === "tool_calls" ? "stop" : result.finishReason || "stop";
+      if (format) {
+        if (finishReason !== "stop" || !matchesOutput(result.content, format)) {
+          throw new HttpError(502, "The model did not produce a complete JSON object matching the requested format.");
+        }
+        if (stream) {
+          if (response) response.delta(result.content);
+          else sendChunk({ content: result.content });
+        }
+      }
+      if (response) {
+        const payload = response.finish(result.content, finishReason === "length", stream);
+        if (!stream) json(res, payload);
+        else if (!res.destroyed && !res.writableEnded) res.end();
+        return;
+      }
       if (stream) {
         if (calls) sendChunk({ tool_calls: calls.map((call, index) => ({ index, ...call })) });
         sendChunk({}, finishReason);
@@ -4226,6 +4253,11 @@ export function createApiServer({
       }
     } catch (error) {
       if (!stream || !res.headersSent) throw error;
+      if (response) {
+        response.fail(errorMessage(error));
+        if (!res.destroyed && !res.writableEnded) res.end();
+        return;
+      }
       sendSse(res, { error: { message: errorMessage(error), type: "server_error" } });
       if (!res.destroyed && !res.writableEnded) res.end();
     } finally {
@@ -5420,6 +5452,8 @@ export function createApiServer({
           })),
         });
       }
+      if (route === "/v1/embeddings" && method === "POST") return json(res, embeddings(await readBody(req)));
+      if (route === "/v1/responses" && method === "POST") return localCompletion(req, res, true);
       if (route === "/v1/chat/completions" && method === "POST") return localCompletion(req, res);
     } else if (route !== "/api" && !route.startsWith("/api/") && webRoot && serveWeb(req, res, webRoot, route)) {
       return;
@@ -5447,7 +5481,7 @@ export function createApiServer({
       }
       const message = status === 500 ? "Cloudless could not complete this request." : errorMessage(error);
       const localApi = /^\/v1(?:[/?]|$)/.test(req.url ?? "");
-      json(res, localApi ? { error: { message, type: status === 500 ? "server_error" : "invalid_request_error" } } :
+      json(res, localApi ? { error: { message, type: status >= 500 ? "server_error" : "invalid_request_error" } } :
         { error: message }, status);
     }).finally(() => requests.delete(task));
     requests.add(task);
