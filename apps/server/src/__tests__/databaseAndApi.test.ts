@@ -991,6 +991,50 @@ it("cancels a partial download left by a previous session before acknowledging t
 });
 
 describe("v3 HTTP contracts", () => {
+  it("keeps editable folder context across chats and restarts without following a changed link", async () => {
+    requestToken = "workspace-token";
+    const engine = await startApi(fakeEngine(dataDir), { apiToken: requestToken });
+    const folder = join(dataDir, "plans");
+    const other = join(dataDir, "invoices");
+    await mkdir(folder);
+    await mkdir(other);
+    const first = db.createConversation(modelId);
+    const next = db.createConversation(modelId);
+    const base = (chat: typeof first) => `/api/conversations/${chat.id}/workspace`;
+    const notes = (chat: typeof first) => base(chat) + "/context";
+    const ask = async () => {
+      await readChat(await request(`/api/conversations/${next.id}/messages`, "POST", { content: "Which units should we use?" }));
+      return engine.stream.mock.calls.at(-1)![0].messages[0]!.content;
+    };
+    for (const chat of [first, next]) await json(base(chat), "POST", { path: folder });
+    db.addMessage(message(first.id, "units", "Which units?", 1));
+    const initial = await json(notes(first));
+    const save = { revision: initial.revision, instructions: "Use centimetres.", memory: "The desk is cedar." };
+    await json(notes(first), "POST", save);
+    expect((await request(notes(first), "POST", save)).status).toBe(409);
+    await server!.closeAll();
+    db.close();
+    db = new CloudlessDatabase(paths.dbPath);
+    await startApi(engine, { apiToken: requestToken });
+    const saved = await json(notes(next));
+    expect(saved).toMatchObject({ instructions: save.instructions, memory: save.memory, chats: [{ conversationId: first.id }] });
+    expect(await ask()).toContain(save.instructions);
+    expect(await ask()).toContain(save.memory);
+    await json(base(next), "POST", { path: other });
+    expect(await json(notes(next))).toMatchObject({ instructions: "", memory: "", chats: [] });
+    expect((await request(notes(next), "POST", save)).status).toBe(409);
+    expect(await ask()).not.toContain(save.memory);
+    expect((await request(notes(first), "POST", { ...save, revision: saved.revision, memory: "x".repeat(1501) })).status).toBe(400);
+    await json(notes(first), "POST", { revision: saved.revision, instructions: "", memory: "" });
+    await json(base(next), "POST", { path: folder });
+    expect(await ask()).not.toContain(save.instructions);
+    await rename(folder, folder + "-old");
+    await mkdir(folder);
+    expect((await request(notes(next))).status).toBe(409);
+    await json(base(next), "POST", { path: folder });
+    expect((await json(notes(next))).chats).toEqual([]);
+  });
+
   it("refreshes only linked documents and never follows a replacement workspace", async () => {
     requestToken = "workspace-token";
     await startApi(undefined, { apiToken: requestToken });
@@ -1125,6 +1169,8 @@ describe("v3 HTTP contracts", () => {
       ["/api/preview/snapshot", "POST", {}],
       [`/api/conversations/${chat.id}/approvals/appr_1`, "POST", { decision: "allow" }],
       [`/api/conversations/${chat.id}/workspace`, "POST", { path: dataDir }],
+      [`/api/conversations/${chat.id}/workspace/context`, "GET", undefined],
+      [`/api/conversations/${chat.id}/workspace/context`, "POST", {}],
       [`/api/conversations/${chat.id}/workspace/tree`, "GET", undefined],
       [`/api/conversations/${chat.id}/workspace/apply`, "POST", { path: "a", content: "b" }],
     ] as const) {

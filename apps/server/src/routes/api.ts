@@ -55,6 +55,7 @@ import {
   renderMemorySnapshot,
   renderPlan,
   renderProjectInstructions,
+  renderFolderContext,
   renderWorkflowIndex,
   renderWorkSoFar,
   routingHintFrom,
@@ -2320,6 +2321,8 @@ export function createApiServer({
                 projectInstructionsLoaded = true;
               }
             }
+            const context = renderFolderContext(db.folderContext(verified.key));
+            if (context) lines.push(context);
             workspaceContext = lines.join("\n");
           } catch { /* The workspace tools report the problem when used. */ }
         }
@@ -2424,8 +2427,8 @@ export function createApiServer({
           if (promptState?.projectBrief == null) {
             try {
               projectBrief = buildProjectBrief(verifiedWorkspace.path, {
-                recentChats: db.listConversationsInFolder(verifiedWorkspace.path, id, 3),
-                lastSession: db.latestRunInFolder(verifiedWorkspace.path, id) ?? null,
+                recentChats: db.listConversationsInFolder(verifiedWorkspace.path, id, 3, verifiedWorkspace.key),
+                lastSession: db.latestRunInFolder(verifiedWorkspace.path, id, 5, verifiedWorkspace.key) ?? null,
               });
             } catch {
               projectBrief = "";
@@ -2870,8 +2873,11 @@ export function createApiServer({
           return hasUntrustedContext() || taint.pastChatsAccessed || taint.connectionOutput;
         },
         ...(connectionTurn ? { connections: connectionTurn } : {}),
-        ...(linkedWorkspace
-          ? { listRecentChatsHere: (limit: number) => db.listConversationsInFolder(linkedWorkspace, id, limit) }
+        ...(verifiedWorkspace
+          ? { listRecentChatsHere: (limit: number) => {
+              const root = currentWorkspace(id);
+              return root.key === verifiedWorkspace.key ? db.listConversationsInFolder(root.path, id, limit, root.key) : [];
+            } }
           : {}),
         ...(privileged && browserPreview ? { browserPreview } : {}),
         ...(privileged && deviceBridge ? { deviceBridge } : {}),
@@ -4328,6 +4334,23 @@ export function createApiServer({
       catch (error) { throw new HttpError(409, errorMessage(error)); }
       return json(res, { workspace: await workspaceInfoFor(id, workspacePath) });
     }
+    if (action === "context" && (req.method === "GET" || req.method === "POST")) {
+      const body = req.method === "POST" ? await readBody(req) : null;
+      let root: WorkspaceIdentity;
+      try { root = currentWorkspace(id); }
+      catch (error) { throw new HttpError(409, errorMessage(error)); }
+      if (body) {
+        const { revision, instructions, memory } = body;
+        if (typeof revision !== "string" || typeof instructions !== "string" || typeof memory !== "string") {
+          throw new HttpError(400, "Provide a revision, instructions and notes.");
+        }
+        db.saveFolderContext(root.key, revision, instructions, memory);
+      }
+      return json(res, {
+        ...db.folderContext(root.key),
+        chats: db.listConversationsInFolder(root.path, id, 20, root.key),
+      });
+    }
     const read = req.method === "GET" && (action === "tree" || action === "file" || action === "git");
     const write = req.method === "POST" && (action === "apply" || action === "undo");
     if (!read && !write) throw new HttpError(404, "Not found.");
@@ -4924,7 +4947,7 @@ export function createApiServer({
         return json(res, db.createConversation(requested === "auto" ? requested : model?.definition.id ?? "", title || undefined), 201);
       }
     }
-    const workspace = /^\/api\/conversations\/([^/]+)\/workspace(?:\/(tree|file|apply|undo|git))?$/.exec(route);
+    const workspace = /^\/api\/conversations\/([^/]+)\/workspace(?:\/(tree|file|apply|undo|git|context))?$/.exec(route);
     if (workspace?.[1]) return workspaceRoute(req, res, workspace[1], workspace[2], target);
     const steerWithdrawRoute = /^\/api\/conversations\/([^/]+)\/steer\/([^/]+)$/.exec(route);
     if (steerWithdrawRoute?.[1] && steerWithdrawRoute[2] && method === "DELETE") {

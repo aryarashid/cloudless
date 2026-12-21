@@ -1133,6 +1133,13 @@ export interface StorageCleanupResult {
   summary: StorageSummary;
 }
 
+export interface FolderContext {
+  instructions: string;
+  memory: string;
+  revision: string;
+  chats: { conversationId: string; title: string; updatedAt: number; preview: string }[];
+}
+
 export interface WorkspaceInfo {
   path: string;
   name: string;

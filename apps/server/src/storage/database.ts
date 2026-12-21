@@ -734,6 +734,9 @@ export class CloudlessDatabase {
           id TEXT PRIMARY KEY, collection TEXT NOT NULL, name TEXT NOT NULL, passages INTEGER NOT NULL,
           chunks TEXT NOT NULL, vectors BLOB NOT NULL, UNIQUE(collection, name)
         ) STRICT;
+        CREATE TABLE IF NOT EXISTS folder_context (
+          folder_key TEXT PRIMARY KEY, instructions TEXT NOT NULL, memory TEXT NOT NULL
+        ) STRICT;
         CREATE TABLE IF NOT EXISTS library_links (
           file_id TEXT PRIMARY KEY REFERENCES library_files(id) ON DELETE CASCADE,
           chat_id TEXT NOT NULL, workspace_key TEXT NOT NULL, digest TEXT NOT NULL
@@ -1157,6 +1160,35 @@ export class CloudlessDatabase {
     return this.state.conversations.find((item) => item.id === id)?.workspaceIdentity ?? null;
   }
 
+  // A workspace key includes a NUL followed by device/inode. Encode it just like workspace_identity.
+  folderContext(key: string) {
+    const row = this.sqlite?.prepare("SELECT instructions, memory FROM folder_context WHERE folder_key = ?")
+      .get(JSON.stringify(key)) as { instructions: string; memory: string } | undefined;
+    const { instructions, memory } = row ?? { instructions: "", memory: "" };
+    const revision = createHash("sha256").update(JSON.stringify([key, instructions, memory])).digest("hex");
+    return { instructions, memory, revision };
+  }
+
+  saveFolderContext(key: string, revision: string, instructions: string, memory: string) {
+    const db = this.sqlite;
+    if (!db) throw new StoreValidationError(503, "Saving folder context requires SQLite.");
+    if (instructions.length > 1000 || memory.length > 1500 || (instructions + memory).includes("\0")) {
+      throw new StoreValidationError(400, "Use up to 1,000 characters for instructions and 1,500 for notes.");
+    }
+    this.transaction(() => {
+      if (revision !== this.folderContext(key).revision) {
+        throw new StoreValidationError(409, "The folder or its notes changed. Reopen folder context before saving.");
+      }
+      if (!instructions.trim() && !memory.trim()) {
+        db.prepare("DELETE FROM folder_context WHERE folder_key = ?").run(JSON.stringify(key));
+      } else {
+        db.prepare(`INSERT INTO folder_context VALUES (?, ?, ?)
+          ON CONFLICT(folder_key) DO UPDATE SET instructions=excluded.instructions, memory=excluded.memory`)
+          .run(JSON.stringify(key), instructions.trim(), memory.trim());
+      }
+    });
+  }
+
   /** Server-only prompt state (persisted compaction summary and frozen snapshots). */
   getPromptState(id: string): ConversationPromptState | undefined {
     if (this.sqlite) {
@@ -1314,7 +1346,7 @@ export class CloudlessDatabase {
    * Other conversations linked to the same folder path that have at least one message, newest
    * first. Titles and previews are redacted before they are cut.
    */
-  listConversationsInFolder(workspacePath: string, excludeId: string, limit = 3): FolderConversation[] {
+  listConversationsInFolder(workspacePath: string, excludeId: string, limit = 3, identity?: string): FolderConversation[] {
     if (typeof workspacePath !== "string" || !workspacePath) return [];
     const max = clampLimit(limit, 3, 50);
     type Row = { id: string; title: string; updatedAt: number; last: string };
@@ -1323,8 +1355,11 @@ export class CloudlessDatabase {
       rows = this.sqlite.prepare(`SELECT c.id, c.title, c.updatedAt,
           (SELECT content FROM messages WHERE conversationId = c.id ORDER BY createdAt DESC, rowid DESC LIMIT 1) AS last
         FROM conversations c
-        WHERE c.workspace_path = ? AND c.id <> ? AND EXISTS (SELECT 1 FROM messages WHERE conversationId = c.id)
-        ORDER BY c.updatedAt DESC, c.rowid DESC LIMIT ?`).all(workspacePath, excludeId, max) as Row[];
+        WHERE c.workspace_path = ? AND c.id <> ? AND (? IS NULL OR c.workspace_identity = ?)
+          AND EXISTS (SELECT 1 FROM messages WHERE conversationId = c.id)
+        ORDER BY c.updatedAt DESC, c.rowid DESC LIMIT ?`).all(
+          workspacePath, excludeId, identity ?? null, JSON.stringify(identity ?? null), max,
+        ) as Row[];
     } else {
       const last = new Map<string, StoredMessage>();
       for (const message of this.state.messages) {
@@ -1334,6 +1369,7 @@ export class CloudlessDatabase {
       rows = this.state.conversations
         .map((conversation, index) => ({ conversation, index }))
         .filter(({ conversation }) => conversation.workspacePath === workspacePath && conversation.id !== excludeId &&
+          (identity === undefined || conversation.workspaceIdentity === identity) &&
           last.has(conversation.id))
         .sort((a, b) => b.conversation.updatedAt - a.conversation.updatedAt || b.index - a.index)
         .slice(0, max)
@@ -2064,9 +2100,9 @@ export class CloudlessDatabase {
    * The newest run with work from another chat linked to the same folder, for a new chat's brief.
    * Looks at the few most recently active chats there, so it stays cheap.
    */
-  latestRunInFolder(workspacePath: string, excludeId: string, chats = 5): RunRecord | undefined {
+  latestRunInFolder(workspacePath: string, excludeId: string, chats = 5, identity?: string): RunRecord | undefined {
     let newest: RunRecord | undefined;
-    for (const chat of this.listConversationsInFolder(workspacePath, excludeId, chats)) {
+    for (const chat of this.listConversationsInFolder(workspacePath, excludeId, chats, identity)) {
       // Only a run that left something to carry on from, in this folder: a plain question and
       // answer says nothing, and work a relinked chat did in another folder is not "here".
       const run = this.latestRunWithWork(chat.conversationId, (candidate) => candidate.workspacePath === workspacePath && runLeftWork(candidate));
