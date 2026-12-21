@@ -38,7 +38,7 @@ function sitePath(ref, pageDir) {
 
 const VERCEL_ANALYTICS_SCRIPT = "/_vercel/insights/script.js";
 
-const guides = ["local-projects", "private-documents", "offline-phone"];
+const guides = ["local-projects", "private-documents", "offline-phone", "private-pdf-chat", "offline-ai", "local-coding", "switch-to-local"];
 const guidePages = guides.map(slug => `apps/site/guides/${slug}.html`);
 const index = read("apps/site/index.html");
 const pageIds = html => new Set([...html.matchAll(/\sid="([^"]+)"/g)].map((match) => match[1]));
