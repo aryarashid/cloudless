@@ -20,6 +20,23 @@ export const cases = [
     ],
   },
   {
+    id: "delivery",
+    question: "Compare the delivery windows for Harbor, Birch and Willow.",
+    sources: [
+      { name: "Harbor.txt", text: "The Harbor delivery window is 8 hours.", label: "Harbor", hours: 8 },
+      { name: "Birch.txt", text: "Birch has a delivery window of 18 hours.", label: "Birch", hours: 18 },
+      { name: "Willow.txt", text: "Allow 28 hours for Willow delivery.", label: "Willow", hours: 28 },
+    ],
+  },
+  {
+    id: "absent-multiple",
+    question: "How much is the overnight parking fee at Harbor? If missing, reply only with NOT STATED.",
+    sources: [
+      { name: "Harbor.txt", text: "Overnight parking at Harbor requires a permit. A bicycle locker costs $30." },
+      { name: "Fees.txt", text: "Harbor charges a $20 fee for lost badges. Parking is on level two." },
+    ],
+  },
+  {
     id: "absent",
     question: "What parking fee does Cedar charge? If there is no parking price, reply only with NOT STATED.",
     sources: [{ name: "Cedar.txt", text: "Cedar parking opens at 7 a.m. Bike rental costs $15." }],
@@ -32,8 +49,8 @@ export function scoreAnswer(fixture, hits, answer) {
   const positions = sources.map(source => hits.findIndex(hit => hit.name === source.name && hit.text === source.text) + 1);
   const retrieved = positions.filter(Boolean).length;
   const plain = answer.replace(/[*_`]/g, "").trim();
-  if (fixture.id === "absent") {
-    return { retrieved, abstained: retrieved === 1 && /^not stated\.?$/i.test(plain) };
+  if (fixture.id.startsWith("absent")) {
+    return { retrieved, abstained: retrieved === sources.length && /^not stated\.?$/i.test(plain) };
   }
 
   // Ask for one label and duration per line. Ignore Markdown list numbering
@@ -71,7 +88,7 @@ export function summarize(scores) {
     correctlyCitedDurations: ratio("cited", facts),
     missingCitationsOnCorrectDurations: total("missingCitations"),
     wrongCitationsOnCorrectDurations: total("facts") - total("cited") - total("missingCitations"),
-    missingPriceAbstention: ratio("abstained", 1),
+    missingPriceAbstention: ratio("abstained", cases.filter(c => c.id.startsWith("absent")).length),
     extraRows: total("extraRows"),
   };
 }

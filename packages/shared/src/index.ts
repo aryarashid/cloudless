@@ -1402,7 +1402,7 @@ export interface LibraryHit {
 }
 
 export interface LibraryResult {
-  files: { id: string; collection: string; name: string; passages: number }[];
+  files: { id: string; collection: string; name: string; passages: number; linked?: boolean }[];
   hits: LibraryHit[];
 }
 

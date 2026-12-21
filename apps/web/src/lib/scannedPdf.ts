@@ -66,6 +66,27 @@ function makeInterruptController(timeoutMs: number, timeoutMessage: string, sign
   };
 }
 
+async function recognizePage(
+  page: import("pdfjs-dist").PDFPageProxy,
+  worker: Awaited<ReturnType<typeof createWorker>>,
+  interrupted: Promise<never>,
+) {
+  const base = page.getViewport({ scale: 1 });
+  const scale = Math.min(2.5, 2600 / Math.max(base.width, base.height));
+  const viewport = page.getViewport({ scale });
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.max(1, Math.ceil(viewport.width));
+  canvas.height = Math.max(1, Math.ceil(viewport.height));
+  try {
+    await Promise.race([page.render({ canvas, viewport, background: "white" }).promise, interrupted]);
+    const result = await Promise.race([worker.recognize(canvas), interrupted]);
+    return result.data.text.trim();
+  } finally {
+    canvas.width = canvas.height = 0;
+    page.cleanup();
+  }
+}
+
 /** Bounded, serial OCR. Original pixels and the recognition model stay in the renderer. */
 export async function readScannedPdf(file: File, onPage: (page: number, total: number) => void, signal?: AbortSignal) {
   if (typeof Worker === "undefined" || typeof WebAssembly === "undefined") {
@@ -90,22 +111,9 @@ export async function readScannedPdf(file: File, onPage: (page: number, total: n
     for (let n = 1; n <= pdf.numPages; n++) {
       onPage(n, pdf.numPages);
       const page = await Promise.race([pdf.getPage(n), interrupted]);
-      const base = page.getViewport({ scale: 1 });
-      const scale = Math.min(2.5, 2600 / Math.max(base.width, base.height));
-      const viewport = page.getViewport({ scale });
-      const canvas = document.createElement("canvas");
-      canvas.width = Math.max(1, Math.ceil(viewport.width));
-      canvas.height = Math.max(1, Math.ceil(viewport.height));
-      try {
-        await Promise.race([page.render({ canvas, viewport, background: "white" }).promise, interrupted]);
-        const result = await Promise.race([worker.recognize(canvas), interrupted]);
-        const words = result.data.text.trim();
-        hasWords ||= words.length > 0;
-        pages.push(`[Page ${n}]\n${words || "(No English text recognized on this page.)"}`);
-      } finally {
-        canvas.width = canvas.height = 0;
-        page.cleanup();
-      }
+      const words = await recognizePage(page, worker, interrupted);
+      hasWords ||= words.length > 0;
+      pages.push(`[Page ${n}]\n${words || "(No English text recognized on this page.)"}`);
     }
     if (!hasWords) throw new Error("No English text was recognized. Try a sharper scan.");
     return pages.join("\n\n");
@@ -164,30 +172,41 @@ export async function readImageText(file: Blob, signal?: AbortSignal): Promise<s
   }
 }
 
-/** Keep physical page numbers when indexing selectable PDF text. */
-export async function readLibraryPdf(file: File) {
+/** Preserve selectable text verbatim. Only pages without text go through the local English reader. */
+export async function readLibraryPdf(file: File, onScan: (page: number, total: number) => void) {
   GlobalWorkerOptions.workerSrc = new URL(pdfWorker, location.href).href;
   const task = getDocument({ data: new Uint8Array(await file.arrayBuffer()), BinaryDataFactory: PdfScanDecoders,
-    useWorkerFetch: false, enableXfa: false });
+    useWorkerFetch: false, maxImageSize: 48_000_000, canvasMaxAreaInBytes: 32_000_000, enableXfa: false });
+  let worker: Awaited<ReturnType<typeof createWorker>> | undefined;
+  let closed = false;
+  const { interrupted, cleanup } = makeInterruptController(10 * 60_000, "Indexing took too long. Split the PDF into smaller files.");
   try {
-    const pdf = await task.promise;
+    const pdf = await Promise.race([task.promise, interrupted]);
     if (pdf.numPages > 250) throw new Error("Split PDFs over 250 pages into smaller files.");
     const pages: string[] = [];
     let size = 0;
     let unreadable = 0;
+    let scans = 0;
     for (let n = 1; n <= pdf.numPages; n++) {
-      const page = await pdf.getPage(n);
-      const text = (await page.getTextContent()).items.map(item =>
+      const page = await Promise.race([pdf.getPage(n), interrupted]);
+      let text = (await Promise.race([page.getTextContent(), interrupted])).items.map(item =>
         "str" in item ? item.str + (item.hasEOL ? "\n" : " ") : "").join("").trim();
-      page.cleanup();
+      if (!text) {
+        if (++scans > MAX_PAGES) throw new Error(`Split PDFs with more than ${MAX_PAGES} scanned pages into smaller files.`);
+        onScan(n, pdf.numPages);
+        worker ??= await Promise.race([createOfflineOcrWorker(() => closed), interrupted]);
+        text = await recognizePage(page, worker, interrupted);
+      } else page.cleanup();
       if (!text) { unreadable++; continue; }
       size += text.length;
       if (size > 250000) throw new Error("Split PDFs with more than 250,000 characters into smaller files.");
       pages.push(`[Page ${n}]\n${text}`);
     }
-    if (!pages.length) throw new Error("No selectable text. Use Read scanned pages in chat for scans.");
+    if (!pages.length) throw new Error("No readable text. Try a clearer English scan.");
     return { content: pages.join("\n\n"), unreadable };
   } finally {
-    await task.destroy();
+    closed = true;
+    cleanup();
+    await Promise.allSettled([worker?.terminate(), task.destroy()]);
   }
 }

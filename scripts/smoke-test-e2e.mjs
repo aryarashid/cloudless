@@ -157,7 +157,7 @@ async function exercise(base, dataDir, signal) {
       const started = performance.now();
       const result = await request(path + "/messages", {
         modelId: model.id, enableThinking: false,
-        content: collection === "absent" ? question : question +
+        content: collection.startsWith("absent") ? question : question +
           " Give one line per source with its name, the number of hours and the source number in brackets.",
         attachments: hits.map(({ name, text, passage }, i) => ({
           name: `[${i + 1}] ${name} · passage ${passage}`, content: text, kind: "document", mimeType: "text/x-cloudless-passage",

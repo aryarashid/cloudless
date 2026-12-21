@@ -406,6 +406,70 @@ describe("local HTTP API", () => {
     expect(db.listMessages(conversation.id).at(-1)).toMatchObject({ role: "assistant", aborted: true, content: "Partial" });
   });
 
+  it("offers stateless Responses text and ordered events only while the local API is enabled", async () => {
+    const { runtime } = await startApi();
+    const url = "/v1/responses";
+    const body = { model: modelId, instructions: "Be brief", input: [{ role: "user", content: [{ type: "input_text", text: text.prompt }] }], max_output_tokens: 48 };
+    expect((await request(url, "POST", body)).status).toBe(403);
+    await json("/api/settings", "PATCH", { localApiEnabled: true });
+    const result = await json(url, "POST", body);
+    expect(result).toMatchObject({ object: "response", model: modelId, status: "completed", store: false,
+      output: [{ type: "message", role: "assistant", content: [{ type: "output_text", text: text.answer }] }] });
+    expect(runtime.streamChatCompletion).toHaveBeenCalledWith(expect.objectContaining({ maxTokens: 48,
+      messages: [{ role: "system", content: "Be brief" }, { role: "user", content: text.prompt }] }), expect.any(Function));
+    const streamed = await request(url, "POST", { model: modelId, input: text.prompt, stream: true });
+    expect(runtime.streamChatCompletion).toHaveBeenLastCalledWith(expect.objectContaining({ maxTokens: 4096 }), expect.any(Function));
+    const events = (await streamed.text()).trim().split("\n\n").map(frame => JSON.parse(frame.split("data: ")[1]!));
+    expect(events[0].type).toBe("response.created");
+    expect(events.at(-1).type).toBe("response.completed");
+    expect(events.map(e => e.sequence_number)).toEqual(events.map((_, i) => i));
+    expect(events.filter(e => e.type === "response.output_text.delta").map(e => e.delta).join("")).toBe(text.answer);
+    for (const bad of [{ store: true }, { previous_response_id: "prior" }, { input: [] }, { tools: [{ type: "web_search" }] }]) {
+      expect((await request(url, "POST", { ...body, ...bad })).status).toBe(400);
+    }
+  });
+
+  it("serves ordered local embeddings in float and base64 format with bounded input", async () => {
+    await startApi();
+    const url = "/v1/embeddings";
+    const body = { model: "potion-8m", input: ["paid vacation", "lighthouse"] };
+    expect((await request(url, "POST", body)).status).toBe(403);
+    await json("/api/settings", "PATCH", { localApiEnabled: true });
+    const result = await json(url, "POST", body);
+    expect(result.data.map((item: {index: number}) => item.index)).toEqual([0, 1]);
+    const first = result.data[0].embedding;
+    expect(first).toHaveLength(256);
+    expect(Math.hypot(...first)).toBeCloseTo(1);
+    expect(result.data[1].embedding).not.toEqual(first);
+    const encoded = await json(url, "POST", { ...body, input: body.input[0], encoding_format: "base64" });
+    expect(Buffer.from(encoded.data[0].embedding, "base64").readFloatLE()).toBe(first[0]);
+    for (const bad of [{ input: [] }, { input: [1] }, { input: "a".repeat(32769) }, { model: modelId }, { dimensions: 10 }]) {
+      expect((await request(url, "POST", { ...body, ...bad })).status).toBe(400);
+    }
+  });
+
+  it("checks JSON before forwarding model output to either API", async () => {
+    const { runtime } = await startApi();
+    await json("/api/settings", "PATCH", { localApiEnabled: true });
+    const format = { type: "json_schema", name: "number", strict: true, schema: { type: "object", additionalProperties: false,
+      properties: { count: { type: "integer" } }, required: ["count"] } };
+    const prompt = { model: modelId, input: "Return four", text: { format } };
+    expect((await request("/v1/responses", "POST", prompt)).status).toBe(502);
+    const stream = await request("/v1/responses", "POST", { ...prompt, stream: true });
+    const frames = await stream.text();
+    expect(frames).toContain("response.failed");
+    expect(frames).not.toContain("response.output_text.delta");
+    vi.mocked(runtime.streamChatCompletion).mockResolvedValueOnce({ ...engineCompletion, content: '{"count":4}' });
+    const result = await json("/v1/responses", "POST", prompt);
+    expect(result.output[0].content[0].text).toBe('{"count":4}');
+    vi.mocked(runtime.streamChatCompletion).mockResolvedValueOnce({ ...engineCompletion, content: '{"count":true}' });
+    const completion = { model: modelId, messages: [{ role: "user", content: "Return four" }],
+      response_format: { type: "json_schema", json_schema: format } };
+    expect((await request("/v1/chat/completions", "POST", completion)).status).toBe(502);
+    const unsupported = { ...format, schema: { ...format.schema, properties: { count: { type: "array" } } } };
+    expect((await request("/v1/responses", "POST", { ...prompt, text: { format: unsupported } })).status).toBe(400);
+  });
+
   it("returns OpenAI streaming deltas and terminates with [DONE]", async () => {
     await startApi();
     await json("/api/settings", "PATCH", { localApiEnabled: true });
@@ -927,6 +991,33 @@ it("cancels a partial download left by a previous session before acknowledging t
 });
 
 describe("v3 HTTP contracts", () => {
+  it("refreshes only linked documents and never follows a replacement workspace", async () => {
+    requestToken = "workspace-token";
+    await startApi(undefined, { apiToken: requestToken });
+    const folder = join(dataDir, "terms");
+    const other = join(dataDir, "other");
+    await mkdir(folder);
+    await mkdir(other);
+    const name = "Contract.md";
+    await writeFile(join(folder, name), "Refund period is seven days.");
+    await writeFile(join(other, name), "Refund period is ninety days.");
+    const chat = db.createConversation(modelId);
+    const route = `/api/conversations/${chat.id}/workspace`;
+    await json(route, "POST", { path: folder });
+    const link = { action: "link", collection: "Terms", name, conversationId: chat.id, root: await realpath(folder) };
+    const search = { action: "search", collection: "Terms", query: "refund period" };
+    const { files } = await json("/api/library", "POST", link);
+    expect(files[0].linked).toBe(true);
+    expect((await json("/api/library", "POST", search)).hits[0].text).toContain("seven");
+    await writeFile(join(folder, name), "Refund period is fourteen days.");
+    expect((await json("/api/library", "POST", search)).hits[0].text).toContain("fourteen");
+    await json(route, "POST", { path: other });
+    expect((await request("/api/library", "POST", search)).status).toBe(409);
+    await json("/api/library", "POST", { action: "remove", id: files[0].id });
+    expect((await json("/api/library", "POST", search)).hits).toEqual([]);
+    expect((await request("/api/library", "POST", { ...link, root: await realpath(other), name: "../terms/Contract.md" })).ok).toBe(false);
+  });
+
   it("links a workspace, inspects its files and git changes, then unlinks it", async () => {
     requestToken = "workspace-token";
     await startApi(undefined, { apiToken: requestToken });

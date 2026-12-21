@@ -503,6 +503,17 @@ describe("AdaptiveInferenceRouter", () => {
     expect(llama.stream).toHaveBeenCalledOnce();
   });
 
+  it("uses llama.cpp for structured output and returns to MLX on the next text request", async () => {
+    const { llama, mlx, router } = setup(hardware(), "mlx");
+    await router.streamChatCompletion(chatOptions(), vi.fn());
+    await router.streamChatCompletion(chatOptions({ responseFormat: { type: "json_object" } }), vi.fn());
+    expect(mlx.stop).toHaveBeenCalled();
+    expect(llama.stream).toHaveBeenCalledOnce();
+    expect(router.getAccelerationInfo()).toMatchObject({ activeEngine: "llama.cpp", preference: "mlx" });
+    await router.streamChatCompletion(chatOptions(), vi.fn());
+    expect(mlx.stream).toHaveBeenCalledTimes(2);
+  });
+
   it("honors preference 'llama' even when MLX is available", async () => {
     const { llama, mlx, router } = setup(hardware(), "llama");
     await router.streamChatCompletion(chatOptions(), () => undefined);
