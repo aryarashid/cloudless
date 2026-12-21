@@ -10,7 +10,7 @@ import { EventEmitter } from "node:events";
 import { constants as fsConstants, createReadStream, createWriteStream, type WriteStream } from "node:fs";
 import { access, chmod, mkdir, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import net from "node:net";
-import { describeLostEngine, isLostEngineConnection } from "./engineFailure.js";
+import { canReuseEngine, describeLostEngine, isLostEngineConnection } from "./engineFailure.js";
 import { chatTemplateKwargs, readThinkingControls } from "./modelControls.js";
 import { ReplyFormatParser } from "./harmonyStream.js";
 import { llamaLongContextSettings } from "../models/longContext.js";
@@ -841,6 +841,7 @@ export function isToolCallDelta(call: ToolCallDeltaChunk | null): boolean {
 interface ServerProcess {
   thinkingControls: Awaited<ReturnType<typeof readThinkingControls>>;
   child: ChildProcess;
+  lastUsedAt?: number;
   port: number;
   modelId: string;
   mmprojPath: string | null;
@@ -1386,6 +1387,7 @@ export class LlamaRuntime extends EventEmitter implements ILlamaRuntime {
     contextLength: number,
     signal?: AbortSignal,
     mmprojPath?: string | null,
+    onRecovery?: () => void,
   ): Promise<void> {
     if (signal?.aborted) {
       const error = new Error("The request was stopped.");
@@ -1396,7 +1398,7 @@ export class LlamaRuntime extends EventEmitter implements ILlamaRuntime {
     let started = false;
     const run = this.switchChain.then(() => {
       started = true;
-      return this.loadModel(modelId, modelPath, contextLength, epoch, signal, mmprojPath ?? null);
+      return this.loadModel(modelId, modelPath, contextLength, epoch, signal, mmprojPath ?? null, onRecovery);
     });
     // Keep the chain alive after a failure so the next request can try again.
     this.switchChain = run.catch(() => undefined);
@@ -1458,6 +1460,7 @@ export class LlamaRuntime extends EventEmitter implements ILlamaRuntime {
     epoch: number,
     signal?: AbortSignal,
     mmprojPath: string | null = null,
+    onRecovery?: () => void,
   ): Promise<void> {
     const assertNotStopped = () => {
       if (signal?.aborted) {
@@ -1475,7 +1478,18 @@ export class LlamaRuntime extends EventEmitter implements ILlamaRuntime {
       effectiveContextLength(contextLength, tier, process.env, this.hardware.totalMemoryGB, modelId),
     );
     const contextSize = longContext.contextTokens;
-    if (this.isServing(modelId, mmprojPath, contextSize)) return;
+    const current = this.server;
+    if (current && this.isServing(modelId, mmprojPath, contextSize)) {
+      const healthy = await canReuseEngine(current, signal);
+      assertNotStopped();
+      if (healthy && this.server === current && !current.exited) return;
+      onRecovery?.();
+      if (this.server === current) {
+        await this.stopServer();
+        this.setModelState(null, null);
+        assertNotStopped();
+      }
+    }
     const binary = await this.ensureRuntime();
     const features = await this.getFeatures(binary);
     assertNotStopped();
@@ -1603,6 +1617,7 @@ export class LlamaRuntime extends EventEmitter implements ILlamaRuntime {
     } finally {
       healthAbort.abort();
     }
+    server.lastUsedAt = Date.now();
     this.setModelState(modelId, null);
   }
 
@@ -1704,7 +1719,7 @@ export class LlamaRuntime extends EventEmitter implements ILlamaRuntime {
 
     // Always go through the switch queue so a request never races a model swap.
     const mmprojPath = options.mmprojPath ?? null;
-    const needsLoad = !this.isServing(
+    let needsLoad = !this.isServing(
       options.modelId,
       mmprojPath,
       llamaLongContextSettings(
@@ -1714,6 +1729,10 @@ export class LlamaRuntime extends EventEmitter implements ILlamaRuntime {
       ).contextTokens,
     );
     if (needsLoad) options.onModelLoading?.();
+    const onRecovery = () => {
+      if (!needsLoad) options.onModelLoading?.();
+      needsLoad = true;
+    };
     const loadStartedAt = performance.now();
     try {
       await this.ensureModelLoaded(
@@ -1722,6 +1741,7 @@ export class LlamaRuntime extends EventEmitter implements ILlamaRuntime {
         options.contextLength,
         options.signal,
         mmprojPath,
+        onRecovery,
       );
       if (needsLoad) loadMs = performance.now() - loadStartedAt;
     } catch (error) {
@@ -1896,6 +1916,7 @@ export class LlamaRuntime extends EventEmitter implements ILlamaRuntime {
       }
       throw error;
     } finally {
+      server.lastUsedAt = Date.now();
       watchdog.clear();
     }
     return finish();

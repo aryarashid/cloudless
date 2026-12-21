@@ -64,3 +64,24 @@ export async function describeLostEngine(child: ChildProcess | undefined): Promi
     "The local AI engine lost its connection while writing this reply. Send your message again to restart it.",
   );
 }
+
+/**
+ * A worker can survive sleep with a dead listener. After a minute idle, check
+ * the same endpoint used at startup before sending the next generation. Only
+ * the health request can time out here, so replacing the worker cannot replay
+ * a prompt or tool call. Recent turns skip the extra round trip.
+ */
+export async function canReuseEngine(server: { port: number; lastUsedAt?: number }, signal?: AbortSignal): Promise<boolean> {
+  if (server.lastUsedAt === undefined || Date.now() - server.lastUsedAt < 60_000) return true;
+  const timeout = AbortSignal.timeout(2_000);
+  try {
+    const response = await fetch(`http://127.0.0.1:${server.port}/health`, {
+      signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+      redirect: "error",
+    });
+    void response.body?.cancel().catch(() => undefined);
+    return response.status === 200;
+  } catch {
+    return false;
+  }
+}

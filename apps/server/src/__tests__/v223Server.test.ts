@@ -103,6 +103,39 @@ describe("model download correctness", () => {
     }).downloadOnce(state, new AbortController().signal);
     expect(await readFile(installed, "utf8")).toBe("GGUF1234567890ab");
   });
+
+  it.each([
+    { interruption: "a capped 206 with Content-Length", length: "4", resumeAt: 12 },
+    { interruption: "a capped chunked 206", resumeAt: 12 },
+    { interruption: "a transport abort", abort: true, resumeAt: 8 },
+  ])(
+    "keeps the saved chat model bytes after $interruption and resumes to completion",
+    async ({ abort, length, resumeAt }) => {
+      const { manager, state, part } = await downloadFixture();
+      manager.maxRetryBackoffMs = 1;
+      manager.retryWindowMs = 0;
+      await writeFile(part, "GGUF1234");
+      const ranges: (string | null)[] = [];
+      vi.stubGlobal("fetch", async (_url: string, init: RequestInit) => {
+        const range = new Headers(init.headers).get("range");
+        ranges.push(range);
+        if (ranges.length === 1) {
+          if (abort) throw new DOMException("Stream interrupted", "AbortError");
+          const headers = new Headers({ "content-range": "bytes 8-11/*" });
+          if (length) headers.set("content-length", length);
+          return new Response("5678", { status: 206, headers });
+        }
+        return range === "bytes=12-"
+          ? new Response("90ab", { status: 206, headers: { "content-range": "bytes 12-15/16" } })
+          : new Response("567890ab", { status: 206, headers: { "content-range": "bytes 8-15/16" } });
+      });
+      await manager.startDownload(state.definition.id);
+      await vi.waitFor(() => expect(["installed", "not_installed", "error"]).toContain(state.status));
+      expect(state.status).toBe("installed");
+      expect(ranges).toEqual(["bytes=8-", `bytes=${resumeAt}-`]);
+      expect(await readFile(state.localPath!, "utf8")).toBe("GGUF1234567890ab");
+    },
+  );
 });
 
 describe("Unicode chat search", () => {

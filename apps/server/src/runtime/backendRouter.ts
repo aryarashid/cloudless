@@ -230,7 +230,7 @@ export class AdaptiveInferenceRouter extends EventEmitter implements ILlamaRunti
   ): Promise<void> {
     const epoch = this.stopEpoch;
     signal?.throwIfAborted();
-    await this.ensureDetected(signal);
+    if (!mmprojPath && this.preference !== "llama") await this.ensureDetected(signal);
     signal?.throwIfAborted();
     if (epoch !== this.stopEpoch) throw new Error("Inference router was stopped.");
     if (!mmprojPath && this.shouldUseMlx(modelId)) {
@@ -269,7 +269,8 @@ export class AdaptiveInferenceRouter extends EventEmitter implements ILlamaRunti
     const needsVision = Boolean(options.mmprojPath) || messagesHaveImages(options.messages);
     const selectedEngine = () => !needsVision && this.shouldUseMlx(options.modelId) ? "mlx" : "llama";
     if (options.signal?.aborted) return abortedResult(selectedEngine());
-    await this.ensureDetected(options.signal);
+    // MLX detection can take seconds. A text-only engine cannot serve a vision turn.
+    if (!needsVision && this.preference !== "llama") await this.ensureDetected(options.signal);
     if (options.signal?.aborted || epoch !== this.stopEpoch) return abortedResult(selectedEngine());
 
     // Fire loading/ready once, even when a failed MLX load hands over to llama.cpp.

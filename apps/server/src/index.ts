@@ -6,7 +6,7 @@ import type { SetupStatus } from "@cloudless/shared";
 import type { ISetupOrchestrator } from "./engineTypes.js";
 import { ensureCloudlessDirs, resolveCloudlessPaths } from "./paths.js";
 import { installProcessGuards } from "./processGuards.js";
-import { applyContextWindowSetting, detectHardware } from "./hardware/profiler.js";
+import { applyContextWindowSetting, detectAvailableMemoryBytes, detectHardware } from "./hardware/profiler.js";
 import { CatalogSyncService } from "./models/catalogSync.js";
 import { ModelManager } from "./models/manager.js";
 import { createApiServer, createRuntimeScheduler } from "./routes/api.js";
@@ -191,7 +191,12 @@ async function main(): Promise<void> {
     const hadInstalledModels = modelManager.getInstalledModels().length > 0;
     // A later launch can accept chats without rerunning the downloads or warming a model.
     // One model queue for setup warm-up and every API request that loads or uses a model.
-    const runtimeScheduler = createRuntimeScheduler();
+    const runtimeScheduler = createRuntimeScheduler({
+      totalBytes: hardware.totalMemoryBytes,
+      availableBytes: () => detectAvailableMemoryBytes(hardware.totalMemoryBytes),
+      activeModel: () => stopping ? null : runtime.getActiveModelId(),
+      release: () => runtime.stop(),
+    });
     setup = new class extends SetupOrchestrator {
       override getStatus(): SetupStatus {
         const status = super.getStatus();

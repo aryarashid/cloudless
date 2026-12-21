@@ -173,11 +173,42 @@ interface ApiDeps {
 /** Runs model work one job at a time, in order. */
 export type RuntimeScheduler = <T>(run: () => Promise<T>) => Promise<T>;
 
-export function createRuntimeScheduler(): RuntimeScheduler {
-  let tail: Promise<unknown> = Promise.resolve();
+interface IdleMemoryPolicy {
+  totalBytes: number;
+  availableBytes(): Promise<number>;
+  activeModel(): string | null;
+  release(): Promise<void>;
+}
+
+export function createRuntimeScheduler(idle?: IdleMemoryPolicy): RuntimeScheduler {
+  let tail = Promise.resolve();
+  let timer: NodeJS.Timeout | undefined;
+
+  // Sample only while a model is idle. A request arriving during a slow OS probe
+  // should run immediately and invalidate the reading, even for the same model.
+  function checkLater(last: Promise<void>) {
+    if (!idle || last !== tail || !idle.activeModel()) return;
+    timer = setTimeout(async () => {
+      const model = idle.activeModel();
+      if (!model || last !== tail) return;
+      const available = await idle.availableBytes().catch(() => Infinity);
+      if (last !== tail || idle.activeModel() !== model) return;
+      // Reserve 10% for the OS and other apps, capped at 2 GiB on large hosts.
+      if (available < Math.min(idle.totalBytes / 10, 2 * 1024 ** 3)) {
+        tail = last.then(() => idle.release()).catch(() => {});
+      } else {
+        checkLater(last);
+      }
+    }, 120_000);
+    timer.unref();
+  }
+
   return <T>(run: () => Promise<T>): Promise<T> => {
+    clearTimeout(timer);
     const job = tail.then(run);
-    tail = job.catch(() => {});
+    const settled = job.then(() => {}, () => {});
+    tail = settled;
+    if (idle) void settled.then(() => checkLater(settled));
     return job;
   };
 }
@@ -1976,7 +2007,7 @@ export function createApiServer({
         if (expectedRunId !== undefined && (!expectedRunId.trim() || !regenerate)) {
           throw new HttpError(400, "expectedRunId must identify a run and is only used with regenerate.");
         }
-        const history = db.listMessages(id);
+        const history = db.listMessages(id, { forPrompt: true });
         // Checked before anything is saved, deleted or started: no await comes between this and the
         // regenerate's truncation below.
         if (
@@ -2038,7 +2069,11 @@ export function createApiServer({
               resolveReady();
             }
             send({ type: "user_message", message: withoutImageData(replay) });
-            if (existingReply) send({ type: "done", message: withoutImageData(existingReply) });
+            if (existingReply) {
+              // Only the replayed reply needs its full reasoning for display.
+              const fullReply = db.getMessage(id, existingReply.id) ?? existingReply;
+              send({ type: "done", message: withoutImageData(fullReply) });
+            }
             finalRunStatus = "done";
             return;
           }
@@ -2184,7 +2219,7 @@ export function createApiServer({
         if (model && conversationModelId && conversation.modelId !== conversationModelId) {
           db.updateConversation(id, { modelId: conversationModelId });
         }
-        const savedMessages = db.listMessages(id);
+        const savedMessages = db.listMessages(id, { forPrompt: true });
         const firstExchange = !savedMessages.some((message) =>
           message.role === "assistant" && !message.aborted && Boolean(message.content.trim() || message.images?.length));
 

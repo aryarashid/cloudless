@@ -208,9 +208,10 @@ export class SetupOrchestrator extends EventEmitter implements ISetupOrchestrato
         headline: "Downloading your first AI model",
         detail: `${first.definition.displayName}, ${formatBytes(first.definition.sizeBytes)}`,
       });
-      const outcome = await this.downloadAndWait(first.definition.id);
+      const outcome = await this.downloadAndWait(first.definition.id, "first");
       this.foregroundModelId = null;
-      if (outcome !== "installed") {
+      installed = this.modelManager.getInstalledModels();
+      if (!installed.length) {
         const model = this.modelManager.getModel(first.definition.id);
         let message = model?.error ?? "The download didn't finish.";
         if (outcome === "cancelled") {
@@ -223,7 +224,6 @@ export class SetupOrchestrator extends EventEmitter implements ISetupOrchestrato
         this.fail(new Error(message), message, outcome === "cancelled" ? "Download paused" : undefined);
         return;
       }
-      installed = this.modelManager.getInstalledModels();
     }
 
     // 3. Open chat
@@ -311,7 +311,7 @@ export class SetupOrchestrator extends EventEmitter implements ISetupOrchestrato
         const generation = this.pauseGeneration;
         // These downloads never remove a model to fit. Removing one recommended model for the
         // next would only have this pass fetch it again, without end.
-        const outcome = await this.downloadAndWait(id, false);
+        const outcome = await this.downloadAndWait(id, "background");
         if (outcome === "installed") continue;
         // Stopped by our own pause (possibly already resumed): the loop top decides.
         if (outcome === "cancelled" && generation !== this.pauseGeneration) continue;
@@ -361,21 +361,31 @@ export class SetupOrchestrator extends EventEmitter implements ISetupOrchestrato
     });
   }
 
-  /** Starts a download and resolves once it lands, fails or is cancelled. */
-  private downloadAndWait(modelId: string, makeRoom = true): Promise<DownloadOutcome> {
+  /** First setup needs any installed model. Background downloads must wait for their own file. */
+  private downloadAndWait(modelId: string, mode: "first" | "background"): Promise<DownloadOutcome> {
     return new Promise<DownloadOutcome>((resolve) => {
       let started = false;
       const settle = (outcome: DownloadOutcome) => {
         this.modelManager.off("model_update", listener);
+        this.modelManager.off("models_update", onCatalog);
         resolve(outcome);
       };
+      // Manage models can import a local file while the starter is waiting for Wi-Fi.
+      // Catalog refreshes announce these installs in bulk rather than individually.
+      const onCatalog = (models: ModelState[]) => {
+        if (models.some((model) => model.status === "installed")) settle("installed");
+      };
       const listener = (model: ModelState) => {
+        if (model.status === "installed" && (mode === "first" || model.definition.id === modelId)) {
+          settle("installed");
+          return;
+        }
         if (model.definition.id !== modelId) return;
-        if (model.status === "installed") settle("installed");
-        else if (model.status === "error") settle("error");
+        if (model.status === "error") settle("error");
         else if (model.status === "not_installed" && started) settle("cancelled");
       };
       this.modelManager.on("model_update", listener);
+      if (mode === "first") this.modelManager.on("models_update", onCatalog);
       const current = this.modelManager.getModel(modelId);
       if (current?.status === "installed") {
         settle("installed");
@@ -389,7 +399,7 @@ export class SetupOrchestrator extends EventEmitter implements ISetupOrchestrato
         return;
       }
       this.modelManager
-        .startDownload(modelId, { makeRoom })
+        .startDownload(modelId, { makeRoom: mode === "first" })
         .then((state) => {
           started = true;
           // It may have finished (or already been installed) before we listened.

@@ -118,21 +118,40 @@ function rest(init?: RequestInit): Response {
   });
 }
 
-it("keeps a started picture model download going through a network outage longer than a few quick tries", async () => {
-  // Bytes arrive, then Wi-Fi is down for 8 tries, as after the computer sleeps. The old rule gave
-  // up after 5 tries spread over about 15 seconds and left the download in an error.
+it.each([new TypeError("fetch failed"), new DOMException("Stream interrupted", "AbortError")])(
+  "keeps a started picture model download going through a network outage (%s)", async (error) => {
+    // Bytes arrive, then Wi-Fi is down for 8 tries, as after the computer sleeps. The old rule gave
+    // up after 5 tries spread over about 15 seconds and left the download in an error.
+    const paths = await tempPaths();
+    let calls = 0;
+    const { runtime, fetcher } = runtimeWithFetch(paths, async (init) => {
+      calls += 1;
+      if (calls === 1) return firstBytesThenDrop();
+      if (calls <= 9) throw error;
+      return rest(init);
+    });
+    await expect(runtime.ensureImageModel("pic")).resolves.toBe(join(paths.imageModelsDir, "pic.gguf"));
+    expect(fetcher).toHaveBeenCalledTimes(10);
+    expect(new Headers(fetcher.mock.calls.at(-1)![1]?.headers).get("range")).toBe(`bytes=${DROP_AT}-`);
+    expect(runtime.getModel("pic")?.status).toBe("installed");
+  },
+);
+
+it("resumes a capped picture model range when Content-Length describes only the next chunk", async () => {
   const paths = await tempPaths();
   let calls = 0;
   const { runtime, fetcher } = runtimeWithFetch(paths, async (init) => {
-    calls += 1;
+    calls++;
     if (calls === 1) return firstBytesThenDrop();
-    if (calls <= 9) throw new TypeError("fetch failed");
+    if (calls === 2) return new Response(new Uint8Array(BYTES.subarray(DROP_AT, 2000)), {
+      status: 206, headers: { "content-range": "bytes 1000-1999/*", "content-length": "1000" },
+    });
     return rest(init);
   });
   await expect(runtime.ensureImageModel("pic")).resolves.toBe(join(paths.imageModelsDir, "pic.gguf"));
-  expect(fetcher).toHaveBeenCalledTimes(10);
-  expect(new Headers(fetcher.mock.calls.at(-1)![1]?.headers).get("range")).toBe(`bytes=${DROP_AT}-`);
-  expect(runtime.getModel("pic")?.status).toBe("installed");
+  expect(fetcher.mock.calls.map(([, init]) => new Headers(init?.headers).get("range"))).toEqual([
+    null, "bytes=1000-", "bytes=2000-",
+  ]);
 });
 
 it("gives up on a started picture model download once nothing has arrived for the whole retry window", async () => {

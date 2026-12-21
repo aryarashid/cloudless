@@ -1499,7 +1499,8 @@ export class ImageRuntime extends EventEmitter implements IImageRuntime {
             lastProgressAt = Date.now();
             break;
           } catch (error) {
-            if (signal.aborted || isAbortError(error)) throw abortError("Download stopped");
+            // A transport abort without a caller cancellation is a dropped connection.
+            if (signal.aborted) throw abortError("Download stopped");
             const partBytes = await fileSize(partPath);
             if (partBytes > lastPartBytes) {
               attempt = 0;
@@ -1538,7 +1539,7 @@ export class ImageRuntime extends EventEmitter implements IImageRuntime {
       return finalPath;
     } catch (error) {
       const bytes = await this.bytesPresent(definition);
-      if (isAbortError(error)) {
+      if (signal.aborted) {
         this.update(state, {
           status: "not_installed",
           downloadedBytes: bytes,
@@ -1645,9 +1646,8 @@ export class ImageRuntime extends EventEmitter implements IImageRuntime {
           await reserveForRestart();
           throw new Error("Download restarted after a range mismatch");
         }
-        const length = response.headers.get("content-length");
-        // No total and no length (a chunked reply): the pinned size is the only size there is.
-        totalBytes = range.total ?? (length === null ? file.sizeBytes : offset + Number(length));
+        // A mirror can cap each 206. Content-Length describes this slice, not the whole model.
+        totalBytes = range.total ?? file.sizeBytes;
       } else {
         const hadPartial = offset > 0;
         if (hadPartial) await truncate(partPath, 0).catch(() => undefined);
