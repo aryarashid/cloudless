@@ -1131,6 +1131,7 @@ export function App() {
               }}
               onConnectFolder={connectFolder}
               onDisconnectFolder={disconnectFolder}
+              onSelectConversation={selectConversation}
               onIgnoreInstructionFile={(ignore) => {
                 if (activeId) void data.updateConversation(activeId, { ignoreInstructionFile: ignore });
               }}

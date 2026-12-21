@@ -68,6 +68,7 @@ import { BrowserTab } from "./BrowserTab";
 import { DeviceTab } from "./DeviceTab";
 import { ChangeCount, DiffView } from "./DiffView";
 import { EmptyPane } from "./EmptyPane";
+import { FolderContextDialog } from "./FolderContextDialog";
 import { buildTree, folderName, useWorkspace, type TreeNode, type WorkspaceData } from "./useWorkspace";
 
 export type { WorkbenchTab } from "~/lib/workbench";
@@ -101,6 +102,7 @@ export interface WorkbenchProps {
   /** Links a folder to the conversation. Resolves to whether it worked. */
   onConnectFolder: (path: string) => Promise<boolean>;
   onDisconnectFolder: () => void;
+  onSelectConversation?: (id: string) => void;
   /** Adds a file from the folder to the message being written. */
   onAttach: (file: File) => void;
   /** The person asked this chat to leave the folder's instruction file alone. Left out, the server's word stands. */
@@ -894,6 +896,7 @@ export function FolderTab({
   workspace,
   onConnect,
   onDisconnect,
+  onSelectConversation,
   onAttach,
   ignoreInstructionFile,
   onIgnoreInstructionFile,
@@ -903,6 +906,7 @@ export function FolderTab({
   workspace: WorkspaceData;
   onConnect: (path: string) => Promise<boolean>;
   onDisconnect: () => void;
+  onSelectConversation?: (id: string) => void;
   onAttach: (file: File) => void;
   ignoreInstructionFile?: boolean;
   onIgnoreInstructionFile?: (ignore: boolean) => void;
@@ -1093,6 +1097,10 @@ export function FolderTab({
         </IconButton>
       </div>
 
+      {conversationId && !workspace.error && (
+        <FolderContextDialog key={JSON.stringify([conversationId, workspacePath])} conversationId={conversationId}
+          name={folderName(workspacePath)} onSelect={onSelectConversation} />
+      )}
       {workspace.error ? (
         <EmptyPane icon={<FolderIcon aria-hidden="true" />} title="This folder couldn't be read">
           <p>{workspace.error}</p>
@@ -1172,6 +1180,7 @@ function WorkbenchPanel({
   onClose,
   onConnectFolder,
   onDisconnectFolder,
+  onSelectConversation,
   onAttach,
   ignoreInstructionFile,
   onIgnoreInstructionFile,
@@ -1316,6 +1325,7 @@ function WorkbenchPanel({
           onConnect={onConnectFolder}
           onIgnoreInstructionFile={onIgnoreInstructionFile}
           onDisconnect={onDisconnectFolder}
+          onSelectConversation={onSelectConversation}
           workspace={workspace}
           workspacePath={workspacePath}
         />

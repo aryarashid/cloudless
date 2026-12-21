@@ -13,6 +13,7 @@ import type {
   ConversationActivity,
   ConversationWithMessages,
   EnginePreference,
+  FolderContext,
   FoundWorkflowsResponse,
   HardwareProfile,
   ImageModelState,
@@ -1017,6 +1018,10 @@ export const api = {
     request<StorageCleanupResult>("/api/storage/cleanup", { method: "POST", body: { aggressive } }),
 
   // Workspace: a local folder linked to one conversation
+  getFolderContext: (conversationId: string, signal?: AbortSignal) =>
+    request<FolderContext>(`/api/conversations/${id(conversationId)}/workspace/context`, { signal }),
+  saveFolderContext: (conversationId: string, body: Pick<FolderContext, "instructions" | "memory" | "revision">) =>
+    request<FolderContext>(`/api/conversations/${id(conversationId)}/workspace/context`, { method: "POST", body }),
   setWorkspace: async (conversationId: string, path: string | null): Promise<string | null> =>
     readWorkspacePath(
       await request<unknown>(`/api/conversations/${id(conversationId)}/workspace`, {

@@ -233,7 +233,7 @@ export const SAVED_STEPS_TAG = "saved_steps";
  */
 export const HARNESS_TAGS: readonly string[] = Object.freeze([
   FOUND_WORKFLOW_TAG, SAVED_STEPS_TAG, "project_instructions", "project_brief", "user_memory_data", "command_output", "user_messages",
-  "attached_file", "picture_text", "pinned_facts", "earlier_steps",
+  "attached_file", "picture_text", "pinned_facts", "earlier_steps", "folder_instructions", "folder_notes",
 ]);
 
 /** How the header line of a found workflow's card starts. The checked name and "]" follow. */
@@ -243,7 +243,7 @@ export const SAVED_STEPS_HEADER = "[Your saved steps:";
 /** How the header lines of the harness's own prompt blocks start. The two card headers come first. */
 export const HARNESS_HEADERS: readonly string[] = Object.freeze([
   FOUND_WORKFLOW_HEADER, SAVED_STEPS_HEADER, "[What you remember about the user]", "[Project instructions from", "[Saved workflows]",
-  "[Project brief]", "[Linked workspace]", "[Work so far]", "[Current plan]", "[Earlier conversation summary]",
+  "[Project brief]", "[Linked workspace]", "[Saved folder context]", "[Work so far]", "[Current plan]", "[Earlier conversation summary]",
   "[What the user said earlier, word for word]", "[Pinned facts from earlier turns]", "[Earlier steps this turn]",
 ]);
 
