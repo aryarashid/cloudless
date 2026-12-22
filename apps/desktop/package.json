@@ -21,7 +21,7 @@
   },
   "devDependencies": {
     "@types/node": "^22.15.0",
-    "electron": "^45.7.0",
+    "electron": "^45.8.0",
     "electron-builder": "^26.0.12",
     "esbuild": "^0.28.2",
     "vitest": "^4.1.12"
