@@ -20,8 +20,8 @@
     "clean": "rm -rf packages/*/dist apps/*/dist apps/*/dist-electron apps/*/release"
   },
   "devDependencies": {
-    "playwright-core": "1.66.0",
-    "tsx": "^4.19.3",
+    "playwright-core": "1.66.1",
+    "tsx": "^4.23.16",
     "typescript": "^5.8.2",
     "vitest": "^4.1.12"
   },
